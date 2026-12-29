@@ -273,7 +273,10 @@ export class Game {
     const inp = this.input;
     if (inp.anyPress) {
       inp.anyPress = false;
-      if (!this.unlocked) { this.unlocked = true; this.audio.unlock(); this.applySettings(); if (this.settings.fullscreen) this.setFullscreen(true); }
+      // (asked on every press, not only the first: a browser does not count Esc or a pad button as the gesture
+      // that lets sound start, and the engine then stays asleep until it is asked again after a press that does)
+      this.audio.unlock();
+      if (!this.unlocked) { this.unlocked = true; this.applySettings(); if (this.settings.fullscreen) this.setFullscreen(true); }
     }
     if (inp.takeKey('F3')) { this.settings.perf = !this.settings.perf; saveSettings(this.settings); }
     const top = this.top();

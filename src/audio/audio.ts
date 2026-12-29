@@ -14,15 +14,9 @@ import type { GEvent } from '../sim/run';
 import { Kit } from './synth';
 import type { Ctx, ToneOpts, NoiseOpts, FmOpts } from './synth';
 import { Conductor } from './music';
+import type { AudioScene, UiSound } from '../game/audioport';
 
-export interface AudioScene {
-  mode: 'title' | 'play' | 'pause' | 'dead' | 'won';
-  biome: string | null; // BIOMES[].key: moss sky umbra gale sunken forge
-  fight: 0 | 1 | 2 | 3; // 0 calm, 1 enemies near or arena, 2 boss, 3 final boss
-  lowHealth: boolean;
-  seed: number; // world.seedN: themes vary per run, biome identity stays
-}
-export type UiSound = 'move' | 'select' | 'back' | 'pause' | 'resume' | 'error' | 'type' | 'unlock';
+export type { AudioScene, UiSound };
 
 // voice categories: [ceiling, priority]
 const MOVE = 0, GUN = 1, HIT = 2, FOE = 3, TELE = 4, BLAST = 5, WORLD = 6, REWARD = 7, BIG = 8, UI = 9;
@@ -171,6 +165,16 @@ export class AudioEngine {
   /** write music up to this time in one go */
   renderMusicUntil(t: number): void { if (this.ctx) this.music.schedule(this.now(), t); }
   get voiceCount(): number { return this.voices.length; }
+
+  /** a read-only look inside, for the check in the built page (tools/audiopage.ts) */
+  get status() {
+    const c = this.ctx as AudioContext | null, t = c ? this.now() : 0;
+    return {
+      context: c ? c.state : 'none', scene: this.sceneSet ? this.scene.mode : null,
+      voices: this.voices.filter(v => v.end > t).length, peakVoices: this.peakVoices,
+      musicGain: c ? this.musPause.gain.value : 1, musicCutoff: c ? this.musLP.frequency.value : 20000, // what pausing turns down
+    };
+  }
 
   // ---------------------------------------------------------------- voices
 

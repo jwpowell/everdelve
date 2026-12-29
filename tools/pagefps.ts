@@ -2,7 +2,9 @@
 // three moments of that run (exploring, a warden fight, the last fight) and from each one the page's own loop takes
 // over on real animation frames, fed the bot's inputs, for a stretch. Gaps between animation frames are recorded.
 // The page must still agree with the bot afterwards (the real loop is as deterministic as the stepped one).
-//   node run.mjs tools/pagefps.ts [SEED] [--gpu] [--size=1920x1080] [--secs=20]
+// With --audio a real key is pressed first, which starts the sound engine, so the stretches are
+// measured with it playing (without, the page never unlocks it).
+//   node run.mjs tools/pagefps.ts [SEED] [--gpu] [--audio] [--size=1920x1080] [--secs=20]
 import { generateWorld } from '../src/gen/worldgen';
 import { newRun } from '../src/sim/run';
 import { autoplay } from '../src/bot/autoplay';
@@ -16,7 +18,7 @@ const flag = (k: string, d: string) => (args.find(a => a.startsWith(`--${k}=`)) 
 const seed = args.find(a => !a.startsWith('--')) ?? 'P3';
 const [W, H] = flag('size', '1920x1080').split('x').map(Number);
 const N = Math.round(+flag('secs', '20') * 60);
-const gpu = args.includes('--gpu');
+const gpu = args.includes('--gpu'), audio = args.includes('--audio');
 
 const run = newRun(generateWorld(seed));
 const rec: number[] = [], sigs: string[] = [];
@@ -40,15 +42,19 @@ try {
   page.on('pageerror', e => errors.push(String(e)));
   await page.goto(gameUrl('-'));
   await sleep(500);
+  if (audio) { await page.keyboard.press('KeyQ'); await sleep(500); } // (a key bound to nothing: the game's own unlock path)
   await page.evaluate(`(() => { localStorage.clear(); const g = window.everdelve; g.manual = true; g.debug.start(${JSON.stringify(seed)}); })()`);
   let pos = 0;
-  console.log(`${seed} at ${W}x${H}, ${gpu ? 'GPU' : 'software'} raster, ${N} frames per stretch`);
+  console.log(`${seed} at ${W}x${H}, ${gpu ? 'GPU' : 'software'} raster, ${audio ? 'sound on' : 'no sound'}, ${N} frames per stretch`);
   for (const [name, at] of windows) {
+    // (the fast-forward runs with the engine unplugged, so that minutes of events do not all land on it at once)
+    if (audio) await page.evaluate(`(() => { const g = window.everdelve; window.__eng = g.audio; const no = () => {}; g.audio = { unlock: no, setVolumes: no, setScene: no, events: no, ui: no, tick: no, suspend: no, resume: no }; })()`);
     while (pos < at) {
       const chunk = rec.slice(pos, Math.min(at, pos + 4000));
       await page.evaluate(`(() => { const g = window.everdelve; for (const i of ${JSON.stringify(chunk)}) { g.tick(i); g.hud.step(); } })()`);
       pos += chunk.length;
     }
+    if (audio) await page.evaluate(`(() => { const g = window.everdelve, a = window.__eng; g.setAudio(a); a.peakVoices = 0; window.__c0 = [performance.now(), a.ctx.currentTime]; })()`);
     const feed = rec.slice(pos, pos + N);
     // the page's own loop now: one recorded input per simulation step, however the loop paces them
     await page.evaluate(`(() => { const g = window.everdelve, feed = ${JSON.stringify(feed)}; let i = 0;
@@ -64,7 +70,13 @@ try {
     const g = out.gaps.slice(5).sort((a, b) => a - b), avg = g.reduce((a, b) => a + b, 0) / g.length;
     const late = g.filter(x => x > 21).length, same = got === sigs[pos - 1];
     if (!same) bad++;
-    console.log(`  ${name.padEnd(13)} gap avg ${avg.toFixed(2)} ms, median ${g[g.length >> 1].toFixed(2)}, P99 ${g[Math.floor(g.length * 0.99)].toFixed(1)}, worst ${g[g.length - 1].toFixed(1)}; late (>21 ms) ${late} of ${g.length}; canvas ${out.w}x${out.h} quality ${out.quality}; ${same ? 'page agrees with the bot' : 'PAGE DIVERGED ' + got + ' vs ' + sigs[pos - 1]}`);
+    let sound = '';
+    if (audio) {
+      const a = await page.evaluate(`(() => { const s = window.everdelve.audio.status, c = window.everdelve.audio.ctx; return { ...s, wall: (performance.now() - window.__c0[0]) / 1000, audio: c.currentTime - window.__c0[1] }; })()`) as { context: string; peakVoices: number; wall: number; audio: number };
+      if (a.context !== 'running' || !a.peakVoices) bad++;
+      sound = `; sound ${a.context}, most voices ${a.peakVoices}, ${a.audio.toFixed(1)} s of audio in ${a.wall.toFixed(1)} s`;
+    }
+    console.log(`  ${name.padEnd(13)} gap avg ${avg.toFixed(2)} ms, median ${g[g.length >> 1].toFixed(2)}, P99 ${g[Math.floor(g.length * 0.99)].toFixed(1)}, worst ${g[g.length - 1].toFixed(1)}; late (>21 ms) ${late} of ${g.length}; canvas ${out.w}x${out.h} quality ${out.quality}; ${same ? 'page agrees with the bot' : 'PAGE DIVERGED ' + got + ' vs ' + sigs[pos - 1]}${sound}`);
   }
   if (errors.length) { bad++; console.log('page errors:', errors.slice(0, 3)); }
 } finally { await browser.close(); rmSync(profile, { recursive: true, force: true }); }

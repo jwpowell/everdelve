@@ -26,6 +26,8 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
     headless Chrome) through the page's own step function; passes only if the page ends frame-for-frame where the bot did
     and shows the victory screen. Screenshots along the way in `out/run-SEED-NN.png`. (Run `node build.mjs` first.)
   - `uicheck.ts`, `uishots.ts` — the interface check (real key presses against the built page) and its screenshots.
+  - `audiocheck.ts` (renders and measures every sound and music scene), `audiopage.ts` (the engine inside the built page:
+    unlocking, scenes, voice ceiling, pause; build first). `pagefps.ts ... --audio` paces frames with the sound playing.
   - `preview.ts f:"seed=F0&fps=900" [--gpu] [--size=WxH]` — frame pacing of the renderer on real animation frames.
 - **Memory**: `run.mjs` runs every tool in its own systemd scope with a memory cap (`EVERDELVE_MEM`, default 24G, 0 = off) and
   `tools/pool.ts` sizes the worker pool by memory (`mb` per worker; `EVERDELVE_THREADS`, `EVERDELVE_BUDGET_MB`). A runaway job
