@@ -32,7 +32,14 @@ export interface Stamp {
 export interface Hatch { x: number; y: number; edits: number[]; }
 
 /** `then`: a second obstacle straight after the first, sharing its exit passage (combined tests). */
-export interface GateSpec { fam: string; p: number; variant: string; nf: boolean; hatch: boolean; then?: GateSpec; }
+export interface GateSpec { fam: string; p: number; variant: string; nf: boolean; hatch: boolean; then?: GateSpec; ab?: number; /* chained: the ability this half is for */ }
+
+/** What an obstacle asks for, one entry per ability in the order they are met: the kind of obstacle and the ability it is for. */
+export function gateParts(g: { spec: GateSpec; req: number[] }): { fam: string; ability: number }[] {
+  const { spec, req } = g;
+  if (!spec.then) return req.map(ability => ({ fam: spec.fam, ability })); // (one obstacle too big for either ability alone)
+  return [spec, spec.then].map((s, i) => ({ fam: s.fam, ability: s.ab ?? req[i] }));
+}
 
 export interface Family {
   key: string;

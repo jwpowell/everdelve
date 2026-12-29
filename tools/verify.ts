@@ -1,10 +1,15 @@
 // Per-seed proof of the world guarantees, with the real player physics.
-//   node run.mjs tools/verify.ts N [prefix] [--quick]
+//   node run.mjs tools/verify.ts N [prefix] [--quick] [--combined]
 // For every seed: determinism; structure (order, free return, teasers, pacing); every room
 // walked door to door with no abilities; every obstacle crossed with its abilities, proven
-// impassable without each required one, and free to return through once its hatch is open.
+// impassable without each required one, free to return through once its hatch is open, and free to
+// back out of from anywhere a player can get to inside it without all it needs.
+// --quick leaves out the proofs that an obstacle blocks (and the ways out they lead to). --combined does the
+// physics of the obstacles that need two abilities and no other room.
 import { generateWorld } from '../src/gen/worldgen';
-import { WorldDef } from '../src/gen/types';
+import { WorldDef, RoomDef, GateInst } from '../src/gen/types';
+import { Env, Player, clonePlayer } from '../src/sim/player';
+import { search } from '../src/bot/search';
 import { fightRoom } from './fightroom';
 import { hashStr, mix } from '../src/core/rng';
 import { ABILITIES, T } from '../src/core/consts';
@@ -13,12 +18,12 @@ import { FEATURE_TILES } from '../src/gen/features';
 import { WAY_GAP } from '../src/gen/lights';
 import { Nav } from '../src/gen/nav';
 import { MOVE } from '../src/sim/foes';
-import { roomEnv, hatchOpen, travelAny, blocked, mouthCells } from '../src/bot/roomcheck';
-import { lobeHold } from './lobegraph';
+import { roomEnv, hatchOpen, travelAny, blocked, mouthCells, cellRect, standIn } from '../src/bot/roomcheck';
+import { lobeHold, strands } from './lobegraph';
 import { runPool, serve, isMainThread } from './pool';
 import { seedFor, STARTER_POOL } from '../src/core/pool';
 
-interface Out { seed: string; ok: boolean; fails: string[]; ms: number; rooms: number; gates: number; searches: number; retried: number; states: number; teasers: number[]; combos: number; tests: number; biomes: number; routeSecs: number; maxBack: number; style: string; feat: number[]; /* per biome: plain rooms, of which showing the feature, obstacle rooms, of which showing it */ lights: number; }
+interface Out { seed: string; ok: boolean; fails: string[]; ms: number; rooms: number; gates: number; searches: number; retried: number; states: number; teasers: number[]; combos: number; exits: number; wayOut: number; tests: number; biomes: number; routeSecs: number; maxBack: number; style: string; feat: number[]; /* per biome: plain rooms, of which showing the feature, obstacle rooms, of which showing it */ lights: number; }
 
 function digest(w: WorldDef): number {
   let h = 17;
@@ -33,12 +38,37 @@ function digest(w: WorldDef): number {
   return h >>> 0;
 }
 
-function check(seed: string, quick: boolean): Out {
+const insideStamp = (r: RoomDef, g: GateInst, x: number, y: number) => x >= g.ox && x < g.ox + g.stamp.w && y >= g.oy && y < g.oy + g.stamp.h;
+
+/**
+ * Can this player, who is somewhere inside an obstacle, get back to its near mouth with what he holds: straight, or by
+ * way of a plate he can reach that opens the part of the obstacle behind him?
+ */
+function backOut(r: RoomDef, g: GateInst, env: Env, p: Player, near: number, count: (s: { states: number }) => void): boolean {
+  const go = (e: Env, from: Player, to: number) => {
+    for (const weight of [2, 3, 1.3, 0]) { const res = search(e, [clonePlayer(from)], { goal: cellRect(r, to), needGround: true, guided: weight > 0, weight, maxStates: weight ? 1500000 : 12000000 }); count(res); if (res.ok) return true; }
+    return false;
+  };
+  if (go(env, p, near)) return true;
+  for (const h of g.stamp.hatches) {
+    const plate = (g.oy + h.y) * r.w + g.ox + h.x;
+    if (!go(env, p, plate)) continue;
+    const t = env.t.slice();
+    for (let i = 0; i < h.edits.length; i += 3) t[(g.oy + h.edits[i + 1]) * r.w + g.ox + h.edits[i]] = h.edits[i + 2];
+    const opened = { ...env, t };
+    if (go(opened, standIn(r, opened, plate, p.abil), near)) return true;
+  }
+  return false;
+}
+
+/** `only`: the physics of the obstacles that need two abilities and nothing else (for sweeping many seeds). */
+function check(seed: string, quick: boolean, only = false): Out {
   const t0 = Date.now();
   const fails: string[] = [];
   const w = generateWorld(seed);
   const w2 = generateWorld(seed);
   if (digest(w) !== digest(w2)) fails.push('not deterministic');
+  let wayOut = 0;
   let searches = 0, states = 0, retried = 0; // retried: trips the ordinary guided search missed and another ordering found
   const count = (r: { states: number; tries?: number; ok?: boolean }) => { searches++; states += r.states; if (r.ok && (r.tries ?? 1) > 1) retried++; };
 
@@ -66,7 +96,9 @@ function check(seed: string, quick: boolean): Out {
     const hold = lobeHold(w, k);
     if (!hold.introHeld) fails.push(`lobe ${k}: a way round the introduction`);
     if (!hold.tests || hold.testsHeld < hold.tests) fails.push(`lobe ${k}: a way round a test`);
+    if (k >= 2 && !hold.combined) fails.push(`lobe ${k}: no combined test that cannot be got round`);
   }
+  for (const s of strands(w)) fails.push(s);
   // teasers: obstacles for ability k whose near side sits beside the route before k is owned
   const teasers: number[] = [];
   {
@@ -186,6 +218,7 @@ function check(seed: string, quick: boolean): Out {
 
   // ---- physics ----
   for (const r of w.rooms) {
+    if (only && !(r.gate && r.gate.req.length > 1)) continue;
     // (loop shutters are checked open: closed, their doorway is a wall by design)
     const tOpen = r.t.slice();
     for (const sh of r.shutters) tOpen[sh.y * r.w + sh.x] = sh.open;
@@ -215,11 +248,35 @@ function check(seed: string, quick: boolean): Out {
     }
     // the shrine obstacle must be passable with the new ability alone (plus nothing learned later)
     // impassable without each required ability
+    // Whoever lacks one of them may still get part of the way in. The flood that proves he gets no farther also shows every
+    // cell he can come to stand in; from each (as he stands there, with what he holds) he must be able to get back out.
+    const stood = new Map<number, Player>();
+    const stand = (p: Player) => {
+      if (!p.ground || p.grav < 0 || p.burrow) return;
+      const x = Math.floor(p.x / 16), y = Math.floor(p.y / 16), c = y * r.w + x;
+      if (insideStamp(r, g, x, y) && !stood.has(c)) stood.set(c, clonePlayer(p));
+    };
+    const allOut = (who: string) => {
+      wayOut += stood.size;
+      for (const p of stood.values()) if (!backOut(r, g, env, p, near, count)) { fails.push(`room ${r.id}: ${g.spec.fam}(${g.spec.p})${g.spec.variant}${g.spec.then ? '+' + g.spec.then.fam : ''} no way back out of it ${who} [${g.purpose}] at ${Math.round(p.x)},${Math.round(p.y)}`); break; }
+      stood.clear();
+    };
     if (!quick) for (const a of g.req) {
-      const res = blocked(r, env, g, near, far, g.held & ~(1 << a)); count(res);
+      const res = blocked(r, env, g, near, far, g.held & ~(1 << a), undefined, false, stand); count(res);
       if (res.ok) fails.push(`room ${r.id}: ${g.spec.fam}(${g.spec.p})${g.spec.variant} passable WITHOUT ${ABILITIES[a].key} [${g.purpose}] held=${g.held}`);
       else if (res.capped) fails.push(`room ${r.id}: ${g.spec.fam}(${g.spec.p}) block proof ran out of budget`);
+      allOut(`without ${ABILITIES[a].key}`);
+      // the same for someone who has come out of order and holds nothing but the other one
+      if (g.req.length > 1) {
+        const lone = g.req.reduce((m, q) => (q === a ? m : m | (1 << q)), 0);
+        const res1 = blocked(r, env, g, near, far, lone, undefined, false, stand); count(res1);
+        if (res1.ok || res1.capped) fails.push(`room ${r.id}: ${g.spec.fam}(${g.spec.p})${g.spec.variant} ${res1.ok ? 'passable with' : 'block proof ran out of budget for'} one of its two abilities alone`);
+        allOut(`with only the other of its two abilities (no ${ABILITIES[a].key})`);
+      }
     }
+    // the seam of a chained obstacle, where he comes to rest between its halves: back out with no ability at all
+    for (let i = 0; i < g.stamp.joints.length; i += 2) { const c = (g.oy + g.stamp.joints[i + 1]) * r.w + g.ox + g.stamp.joints[i]; stood.set(c, standIn(r, env, c, 0)); }
+    allOut('from its seam with no ability');
     // free to return once the hatch is open (or always, for drops)
     {
       const env2 = roomEnv(r, hatchOpen(r, g));
@@ -240,7 +297,7 @@ function check(seed: string, quick: boolean): Out {
       }
     }
   }
-  return { seed, ok: fails.length === 0, fails, ms: Date.now() - t0, rooms: w.rooms.length, gates: w.gates.length, searches, retried, states, teasers, combos, tests, biomes: usedBiomes.size, routeSecs: w.routeSecs, maxBack: Math.max(...w.backtrack), style: w.style, feat, lights };
+  return { seed, ok: fails.length === 0, fails, ms: Date.now() - t0, rooms: w.rooms.length, gates: w.gates.length, searches, retried, states, teasers, combos, exits: w.gates.filter(g => g.purpose === 'threshold' && g.req.length > 1).length, wayOut, tests, biomes: usedBiomes.size, routeSecs: w.routeSecs, maxBack: Math.max(...w.backtrack), style: w.style, feat, lights };
 }
 
 async function main() {
@@ -248,30 +305,31 @@ async function main() {
   const prefix = process.argv[3] && !process.argv[3].startsWith('--') ? process.argv[3] : 'Q';
   const quick = process.argv.includes('--quick');
   const one = process.argv.find(a => a.startsWith('--seed='));
+  const only = process.argv.includes('--combined');
   const starter = process.argv.includes('--starter'); // seeds drawn from the starter pool
   if (one) {
     // one seed (or several, comma separated), in this thread, with every failure printed
-    for (const sd of one.slice(7).split(',')) { const o = check(sd, quick); console.log(`${sd}: ${o.ok ? 'ok' : 'FAIL'} (${(o.ms / 1000).toFixed(1)} s, ${o.searches} searches, ${o.retried} retried, ${(o.states / 1e6).toFixed(1)}M states)`); for (const f of o.fails) console.log('   ' + f); }
+    for (const sd of one.slice(7).split(',')) { const o = check(sd, quick, only); console.log(`${sd}: ${o.ok ? 'ok' : 'FAIL'} (${(o.ms / 1000).toFixed(1)} s, ${o.searches} searches, ${o.retried} retried, ${(o.states / 1e6).toFixed(1)}M states)`); for (const f of o.fails) console.log('   ' + f); }
     return;
   }
-  const tasks = Array.from({ length: N }, (_, i) => ({ seed: starter ? seedFor(prefix + i, STARTER_POOL) : prefix + i, quick }));
+  const tasks = Array.from({ length: N }, (_, i) => ({ seed: starter ? seedFor(prefix + i, STARTER_POOL) : prefix + i, quick, only }));
   const t0 = Date.now();
   let done = 0;
-  const res = await runPool<{ seed: string; quick: boolean }, Out>(tasks, { onResult: () => { done++; if (done % 100 === 0) console.log(`  ${done}/${N} (${((Date.now() - t0) / 1000).toFixed(0)}s)`); } });
+  const res = await runPool<{ seed: string; quick: boolean; only: boolean }, Out>(tasks, { onResult: () => { done++; if (done % 100 === 0) console.log(`  ${done}/${N} (${((Date.now() - t0) / 1000).toFixed(0)}s)`); } });
   const bad = res.filter(r => !r.ok);
   const kinds = new Map<string, { n: number; ex: string }>();
   for (const r of bad) for (const f of r.fails) {
-    const k = f.replace(/room \d+/, 'room').replace(/: \d+ lights/, ': N lights').replace(/\(\d+\)/, '(p)').replace(/door \d+ -> \d+/, 'door').replace(/held=\d+/, '').replace(/lobe \d/, 'lobe');
+    const k = f.replace(/room \d+/, 'room').replace(/: \d+ lights/, ': N lights').replace(/\(\d+\)/, '(p)').replace(/door \d+ -> \d+/, 'door').replace(/held=\d+/, '').replace(/ at -?\d+,-?\d+$/, '').replace(/lobe \d/, 'lobe');
     const e = kinds.get(k) ?? { n: 0, ex: r.seed + ': ' + f }; e.n++; kinds.set(k, e);
   }
   const sum = (f: (o: Out) => number) => res.reduce((s, o) => s + f(o), 0);
   console.log(`${N} seeds in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${N - bad.length} pass, ${bad.length} fail`);
   console.log(`  per world: ${(sum(o => o.ms) / N / 1000).toFixed(1)} s, ${(sum(o => o.rooms) / N).toFixed(0)} rooms, ${(sum(o => o.gates) / N).toFixed(1)} obstacles, ${(sum(o => o.searches) / N).toFixed(0)} physics searches (${(sum(o => o.retried) / N).toFixed(2)} found only by a second ordering), ${(sum(o => o.states) / N / 1e6).toFixed(1)}M states`);
-  console.log(`  tests per world ${(sum(o => o.tests) / N).toFixed(1)}, combined-ability tests ${(sum(o => o.combos) / N).toFixed(1)}, biomes ${(sum(o => o.biomes) / N).toFixed(2)}, route walk ${(sum(o => o.routeSecs) / N).toFixed(0)} s, worst backtrack ${Math.max(...res.map(o => o.maxBack))} s`);
+  console.log(`  tests per world ${(sum(o => o.tests) / N).toFixed(1)}, combined-ability tests ${(sum(o => o.combos) / N).toFixed(1)} in lobes and ${(sum(o => o.exits) / N).toFixed(1)} at their ways out, places inside obstacles backed out of ${(sum(o => o.wayOut) / N).toFixed(0)}, biomes ${(sum(o => o.biomes) / N).toFixed(2)}, route walk ${(sum(o => o.routeSecs) / N).toFixed(0)} s, worst backtrack ${Math.max(...res.map(o => o.maxBack))} s`);
   const fs = (i: number) => sum(o => o.feat[i]);
   console.log(`  biome rule shown (rooms without an obstacle / with one): ${BIOMES.map((b, i) => `${b.key} ${fs(i * 4) ? Math.round((100 * fs(i * 4 + 1)) / fs(i * 4)) : 0}% / ${fs(i * 4 + 2) ? Math.round((100 * fs(i * 4 + 3)) / fs(i * 4 + 2)) : 0}%`).join(', ')}; lights per room ${(sum(o => o.lights) / sum(o => o.rooms)).toFixed(1)}`);
   const tz = [0, 1, 2, 3, 4].map(k => res.filter(o => o.teasers[k] > 0).length);
   console.log(`  obstacle seen beside the route before its ability is owned: ${tz.map((n, k) => `#${k + 1} ${((100 * n) / N).toFixed(0)}%`).join('  ')}`);
   for (const [k, v] of [...kinds].sort((a, b) => b[1].n - a[1].n).slice(0, 25)) console.log(String(v.n).padStart(6), k, '   e.g.', v.ex);
 }
-if (isMainThread) main(); else serve((t: { seed: string; quick: boolean }) => check(t.seed, t.quick));
+if (isMainThread) main(); else serve((t: { seed: string; quick: boolean; only: boolean }) => check(t.seed, t.quick, t.only));

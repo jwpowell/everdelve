@@ -105,7 +105,9 @@ function fillArena(r: RoomDef, types: FoeType[], bestiary: FoeType[], rng: RNG):
   const cols = columns(r, true), close = columns(r, true, 4); // (close: nearer the side doors, for rooms with one on each side of a pit)
   // nothing that belongs on a ceiling; if none of the zone's own enemies finds a place, whatever flies does (any open column will do for it)
   const near = bestiary.filter(t => t.boss < 0 && t.tier <= r.zone && t.move !== MOVE.CEIL).sort((a, b) => b.tier - a.tier);
-  const own = types.filter(t => t.move !== MOVE.CEIL), ok = own.length ? own : near.filter(t => t.tier >= r.zone - 1);
+  // (a world can draw nothing but ceiling dwellers for its first zones: then the first that stand or fly in a later one come early)
+  const later = bestiary.filter(t => t.boss < 0 && t.move !== MOVE.CEIL).sort((a, b) => a.tier - b.tier);
+  const ok = [types.filter(t => t.move !== MOVE.CEIL), near.filter(t => t.tier >= r.zone - 1), near, later.filter(t => t.tier === later[0].tier)].find(l => l.length) ?? types;
   const fliers = near.filter(t => t.move === MOVE.FLOAT || t.move === MOVE.DART).slice(0, 2);
   // (a few tries at each wave: where there is little room, whoever takes the middle of it leaves none for the others)
   for (let wave = 1; wave <= 2; wave++) for (let again = 0; again < 8; again++) {

@@ -3,7 +3,7 @@
 // test bot all drive exactly the same code.
 import { T, SOLID_T, ABILITIES, IN } from '../core/consts';
 import { Env, Player, PEvent, newPlayer, stepPlayer, grantAbility, isSettled, HW, HH, CH } from './player';
-import { WorldDef, RoomDef, SIDE } from '../gen/types';
+import { WorldDef, RoomDef, GateInst, SIDE } from '../gen/types';
 import { LOWG } from '../gen/calib';
 import { Gun, buildGun, MAX_MODS } from './arms';
 import { Foe, Shot, Haz, Drop, Fight, enterCombat, stepCombat } from './combat';
@@ -144,6 +144,13 @@ export function openHatch(run: Run, gateId: number, idx: number): void {
   }
 }
 
+/** Is this column past the whole obstacle? (Between the halves of a chained one there is a plate too: from there the second half is still to come.) */
+function beyondAll(g: GateInst, x: number): boolean {
+  const j = g.stamp.joints;
+  for (let i = 0; i < j.length; i += 2) if (g.mirrored ? x >= g.ox + j[i] : x <= g.ox + j[i]) return false;
+  return true;
+}
+
 export function openShutter(run: Run, sid: number): void {
   if (run.shutters.has(sid) || run.ghost) return;
   run.shutters.add(sid);
@@ -277,7 +284,7 @@ export function stepRun(run: Run, inp: number): void {
   for (const pl of r.plates) {
     if (pl.kind === 0 ? run.hatches.has(pl.id * 4 + pl.idx) : run.shutters.has(pl.id)) continue;
     if (!overlapsTile(p, pl.x, pl.y - 2, pl.y)) continue;
-    if (pl.kind === 0) { openHatch(run, pl.id, pl.idx); if (!run.ghost) run.gatePassed[pl.id] = 1; } else openShutter(run, pl.id);
+    if (pl.kind === 0) { openHatch(run, pl.id, pl.idx); if (!run.ghost && beyondAll(r.gate!, pl.x)) run.gatePassed[pl.id] = 1; } else openShutter(run, pl.id);
     run.events.push({ k: 'plate', x: pl.x * 16 + 8, y: pl.y * 16 + 16, a: pl.kind });
   }
   // obstacles count as passed once we stand beyond them

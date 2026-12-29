@@ -13,9 +13,10 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   - `gentime.ts [N] | --seed=TEXT` — does generation end: N seeds of every shape (typed, odd, `BODY-CODE` pools), each in a
     worker killed past 5 s; exits 1 on any slow, hung or throwing seed. **Run after changing `src/gen` or the unlock pool.**
   - `lobes.ts N [prefix] [--starter] | --seed=A,B` — does every lobe introduce, test and combine? No physics, 5000 worlds in 20 s: the "must"
-    lines are guarantees (exit 1 if one fails), the "rate" lines are measured shares (combined tests, teasers). `--seed` prints a lobe's
+    lines are guarantees (exit 1 if one fails), the "rate" lines are measured shares (teasers, where the combined tests are). `--seed` prints a lobe's
     rooms, doors and route. **Run after changing `layout.ts`.**
-  - `verify.ts N [prefix] [--quick]` — per-seed proof with real physics (rooms walkable, obstacles pass/blocked/return).
+  - `verify.ts N [prefix] [--quick] [--combined]` — per-seed proof with real physics (rooms walkable, obstacles pass/blocked/return, ways
+    out from inside them). `--quick` skips the block proofs; `--combined` does only the physics of the two-ability obstacles.
   - `fight.ts N [prefix] [--weapon=k] [--mods=a,b] [--trace=SEED:ROOM]` — the fight bot against every arena and boss of N worlds;
     also lists any fight won in under 3 s.
   - `shock.ts [N] [prefix] [--step=6] [--trace=SEED:ROOM:COLUMN]` — every boss floor shock, started with the player on every sixth
@@ -83,17 +84,27 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
 - Winnable in order / abilities not reachable out of order / start reachable from everywhere with no abilities:
   `checkAndRoute` in worldgen (graph) + `verify.ts` (real physics per room and obstacle).
 - Impossible without, comfortable with: calibration margins + `verify.ts` exhaustive block proofs.
-- World guarantees, lobe structure (introduce, then test): each lobe is a ring with one way in past its shrine, so the introduction and
+- World guarantees, lobe structure (introduce, test, combine): each lobe is a ring with one way in past its shrine, so the introduction and
   then every test stand between the player and the lobe's sigil, in any order of play (all five sigils are needed to win).
   - What used to break it: a shortcut shutter from the next lobe's approach into the far half of the ring. The next lobe needs only the
     ability, not the tests, so taking the ability and turning back led round them. Rule in `buildShortcuts`: rooms past a lobe's shrine
     are opened into only from the same lobe. **Any new kind of door or link must keep this rule.**
   - Introductions are never built on spikes or a rift (`planGate`); a pit under one is mist, which only sends you back.
+  - Combine, lobes 2-5: a test that needs the lobe's ability and an earlier one, in the ring where one fits (a third of lobes: it takes a
+    level run two rooms wide, which tall and knot-shaped lobes lack) and otherwise at the way out (`planExit`: the next threshold, or
+    the final zone's). "Combined" is what `planGate` makes for two abilities: one obstacle too big for either alone (about 1 in 10), or a
+    chain, one sealed box with an obstacle for each and a short passage between. At a way out the lobe's own obstacle comes first.
+    A player with one of the two can get as far as the seam of a chain: the first half's plate is there, so he can always walk back,
+    and the obstacle counts as passed (map mark, route step) only beyond its last half.
+  - Never stuck: `strands` in `tools/lobegraph.ts` (start reachable from everywhere with nothing; everything reachable from the start
+    in order, holding what each obstacle was proven with) + `verify.ts`, which walks back out of every cell of an obstacle that a player
+    short of an ability can stand in, and of every seam with no ability at all.
+  - The walk from the end of a lobe to the next threshold (at most 60 s, measured by `checkAndRoute`) is estimated while the map is laid
+    out (`walkBack`, limit `FAR`), and the next lobe hangs off a room within it. That was the reason for most discarded worlds
+    (0.86 a world without it, 0.15 with it).
   - Backstop: `checkLessons` in worldgen searches the finished graph and discards a world with a way round (0 in 10,000; with the
     shutter rule taken out it catches every one). `verify.ts` and `lobes.ts` check the same with their own search (`tools/lobegraph.ts`).
-  - Not guaranteed, only measured: a combined test in lobes 2-5 (31%; it needs a level run two rooms wide, which tall and knot-shaped lobes
-    lack; forcing it all but removes those shapes and takes discards from 0.7 to 1.2), and a teaser within a door of the route before
-    the ability is owned (99.1%; first ability 97%).
+  - Not guaranteed, only measured: a teaser within a door of the route before the ability is owned (99.1%; first ability 97%).
 - Softlocks: hatches, shutters that open from inside, spikes/rift respawn at last safe ground, trap-cell check in interiors.
 
 ## Decisions worth remembering
@@ -118,6 +129,8 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   let a hit, a kill or a new boss phase leave the plan that causes it looking worse than waiting.
 - The whole-run bot plans to the door in one search; when that is too much to see at once and an obstacle lies between, it plans to
   the obstacle's near mouth, then its far one, then on (rather than searching longer).
+- An obstacle can be crossed without touching its plate (Blink and Drift go over it) and is then still shut from behind. The plate is
+  always within reach of the far side; the bot steps on it before going back through (its search does not know what plates do).
 - Modifiers must never make a weapon much worse: bursting shots that also pierce burst at each hit and carry on; ghost
   charges (nothing to land on) go off near a target. `stress.ts` lists the slowest loadouts; nothing should be over ~x1.5.
 - Bosses: every third action is a sweep keyed to the lobe's ability (over/through/under/above/floor) or armour that only

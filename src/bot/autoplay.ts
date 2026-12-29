@@ -97,7 +97,18 @@ export function autoplay(run: Run, maxFrames = 60 * 60 * 50, hooks?: PlayHooks):
       if (!d) { res.fail = `no door from room ${r.id} to ${rooms[i + 1]}`; break; }
       ({ goal, bounds } = exitGoal(r, d)); what = 'door';
     }
-    const needStand = pick !== null && (pick.kind === 'mod' || pick.kind === 'weapon');
+    let needStand = pick !== null && (pick.kind === 'mod' || pick.kind === 'weapon');
+    // Going back through an obstacle that was crossed without touching its plate (Blink and Drift can carry you over it): from
+    // this side it is still shut, and the plate that opens it is close by. Step on that first, the last one there is before the others.
+    if (r.gate) {
+      const g = r.gate, mid = (g.ox + g.stamp.w / 2) * 16, near = (x: number) => (x < mid) !== g.mirrored;
+      if (!near(run.player.x) && near((goal.x0 + goal.x1) / 2)) for (let h = g.stamp.hatches.length - 1; h >= 0; h--) {
+        if (run.hatches.has(g.id * 4 + h)) continue;
+        goal = cellRect(r, (g.oy + g.stamp.hatches[h].y) * r.w + g.ox + g.stamp.hatches[h].x); bounds = undefined;
+        what = 'plate'; pick = null; needStand = true;
+        break;
+      }
+    }
     const box = bounds ?? { x0: 0, y0: 0, x1: r.w * 16 - 0.01, y1: r.h * 16 - 0.01 };
     let plan = search(run.env, [clonePlayer(run.player)], { goal, bounds: box, needGround: needStand, upright: true, guided: true, weight: 2, wantPath: true, maxStates: 2500000 });
     res.plans++; res.states += plan.states;

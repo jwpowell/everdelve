@@ -11,6 +11,7 @@ import type { Game } from '../game/game';
 import type { Nav } from '../game/input';
 import { Run } from '../sim/run';
 import { RoomDef, DoorDef, GateInst, RouteStep, SIDE } from '../gen/types';
+import { gateParts } from '../gen/gates';
 import { BIOMES } from '../gen/biomes';
 import { clockText } from '../game/notes';
 
@@ -191,8 +192,16 @@ export class MapScreen implements Screen {
           const gt = r.gate;
           const gx = ox + Math.round((r.cx + (gt.ox + gt.stamp.w / 2) / 32) * cw), gy = oy + Math.round((r.cy + (gt.oy + gt.stamp.h / 2) / 18) * ch);
           if (run.gatePassed[gt.id]) mark(ICON.tick, gx, gy, '#4f8f62', false);
-          else if (gateOpenNow(run, gt)) { if (big) ui.rect(gx - 4, gy - 4, 9, 9, COL.good, (ui.t >> 4) & 1 ? 0.9 : 0.4); mark(GATE_ICON[gt.spec.fam] ?? ICON.unknown, gx, gy, COL.good); }
-          else { if (big) ui.rect(gx - 4, gy - 4, 9, 9, COL.bad, 0.7); mark(GATE_ICON[gt.spec.fam] ?? ICON.unknown, gx, gy, COL.bad); }
+          else {
+            // one mark for each ability it asks for, in the order they stand in the room: green once that one is held, and all blinking when the way is open
+            const parts = gateParts(gt), open = gateOpenNow(run, gt), step = big ? 10 : 4;
+            if (gt.mirrored) parts.reverse();
+            parts.forEach((pt, i) => {
+              const px = gx + Math.round((i - (parts.length - 1) / 2) * step), has = (run.player.abil & (1 << pt.ability)) !== 0;
+              if (big) ui.rect(px - 4, gy - 4, 9, 9, has ? COL.good : COL.bad, open ? ((ui.t >> 4) & 1 ? 0.9 : 0.4) : 0.7);
+              mark(GATE_ICON[pt.fam] ?? ICON.unknown, px, gy, has ? COL.good : COL.bad);
+            });
+          }
         }
       }
     }
@@ -245,8 +254,9 @@ export class MapScreen implements Screen {
     else {
       row(null, COL.bad, `Cannot pass yet: ${metAll.length - open}`, COL.bad);
       row(null, COL.good, `Can pass now: ${open}`, COL.good);
+      if (metAll.some(gt => gt.req.length > 1)) { ui.text('Pair: needs both', x + 19, ly, COL.dim); ly += 11; }
       const kinds = new Map<string, { n: number; open: number }>();
-      for (const gt of metAll) { const e = kinds.get(gt.spec.fam) ?? { n: 0, open: 0 }; e.n++; if (gateOpenNow(run, gt)) e.open++; kinds.set(gt.spec.fam, e); }
+      for (const gt of metAll) for (const fam of new Set(gateParts(gt).map(pt => pt.fam))) { const e = kinds.get(fam) ?? { n: 0, open: 0 }; e.n++; if (gateOpenNow(run, gt)) e.open++; kinds.set(fam, e); }
       for (const [fam, e] of kinds) row(GATE_ICON[fam] ?? ICON.unknown, e.open === e.n ? COL.good : COL.bad, `${GATE_NAME[fam] ?? fam}${e.n > 1 ? ' \u00d7' + e.n : ''}`);
     }
   }
@@ -267,14 +277,15 @@ export class MapScreen implements Screen {
       const kindCol = s.kind === 'ability' ? COL.ability : s.kind === 'boss' || s.kind === 'arena' ? COL.bad : s.kind === 'final' ? COL.sigil : s.kind === 'gate' ? COL.weapon : COL.dim;
       let label = s.label;
       const isGate = s.kind === 'gate' && s.gate >= 0;
-      if (isGate) label = GATE_NAME[run.world.gates[s.gate].spec.fam] ?? 'Obstacle';
+      const parts = isGate ? gateParts(run.world.gates[s.gate]) : [];
+      if (isGate) label = (GATE_NAME[parts[0].fam] ?? 'Obstacle') + (parts.some(pt => pt.fam !== parts[0].fam) ? ' +' : ''); // (both names do not fit; the icons say what it takes)
       if (s.kind === 'boss' && run.world.rooms[s.room].boss >= 0) label = `Warden ${run.world.bosses[run.world.rooms[s.room].boss].name}`;
       ui.text(String(i + 1), x + 26, ly, COL.faint, { align: 2 });
       if (s.kind === 'ability') ui.icon(ABILITY_ICON[s.ability], x + 29, ly - 1, done ? '#3f8fa0' : COL.ability);
       else ui.rect(x + 32, ly + 2, 3, 3, done ? COL.faint : kindCol);
-      ui.text(fitText(label, w - (isGate ? 58 : 46)), x + 41, ly, col);
-      // an obstacle on the route is there to be opened by one ability: show which
-      if (isGate && ABILITY_ICON[s.ability]) ui.icon(ABILITY_ICON[s.ability], x + w - 14, ly - 1, done ? '#3f8fa0' : COL.ability);
+      ui.text(fitText(label, w - 46 - 12 * parts.length), x + 41, ly, col);
+      // an obstacle on the route is there to be opened by an ability, or by two together: show which, in the order they are used
+      parts.forEach((pt, k) => { if (ABILITY_ICON[pt.ability]) ui.icon(ABILITY_ICON[pt.ability], x + w - 14 - 12 * (parts.length - 1 - k), ly - 1, done ? '#3f8fa0' : COL.ability); });
       ly += rowH;
     });
   }
