@@ -12,7 +12,7 @@ export interface AudioScene {
 export type UiSound = 'move' | 'select' | 'back' | 'pause' | 'resume' | 'error' | 'type' | 'unlock';
 
 export interface AudioPort {
-  /** called on the first key or button press (browsers only allow sound after a gesture) */
+  /** called on every key, button, mouse or touch press, from inside the event where there is one (browsers only allow sound after a gesture) */
   unlock(): void;
   setVolumes(master: number, sfx: number, music: number): void;
   /** called whenever anything in the scene changes */

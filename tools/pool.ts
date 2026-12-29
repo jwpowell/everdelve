@@ -5,6 +5,7 @@
 // 56 GB, and the kernel took the terminal session with the job). So the pool is sized by memory as
 // well as by cores: `mb` is what one worker may need at its worst, the budget is what all of them
 // together may use, and each worker's heap is limited so that one going wrong dies alone.
+// A task that never ends can be given a time limit: its worker is terminated and replaced.
 import { Worker, isMainThread, parentPort } from 'node:worker_threads';
 import os from 'node:os';
 
@@ -30,7 +31,8 @@ export interface PoolOpts<TIn, TOut> {
   threads?: number;
   mb?: number; // worst-case megabytes one worker needs (default 600)
   onResult?: (i: number, r: TOut, done: number) => void;
-  onCrash?: (task: TIn, why: string) => TOut; // a worker died on this task (out of memory, usually): the result to record. Without it the whole run fails.
+  timeoutMs?: number; // a task still running after this long is given up and its worker terminated (counts as a crash)
+  onCrash?: (task: TIn, why: string) => TOut; // a worker died on this task (out of memory or out of time): the result to record. Without it the whole run fails.
 }
 
 export function runPool<TIn, TOut>(tasks: TIn[], opts: PoolOpts<TIn, TOut> = {}): Promise<TOut[]> {
@@ -53,24 +55,39 @@ export function runPool<TIn, TOut>(tasks: TIn[], opts: PoolOpts<TIn, TOut> = {})
     const spawn = () => {
       // young generation kept small too: thirty workers each holding 100+ MB of nursery adds up
       const w = new Worker(process.argv[1], { execArgv: ['--enable-source-maps'], resourceLimits: { maxOldGenerationSizeMb: Math.max(256, Math.round(mb * 1.5)), maxYoungGenerationSizeMb: 48 } });
-      let current = -1;
-      const feed = () => { if (next < tasks.length) { current = next++; w.postMessage({ id: current, task: tasks[current] }); } else current = -1; };
+      let current = -1, dead = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      // the worker is lost, and its task with it: record that and carry on with a fresh one
+      const lose = (why: string) => {
+        dead = true; clearTimeout(timer); workers.delete(w); void w.terminate();
+        const id = current; current = -1;
+        finishOne(id, opts.onCrash!(tasks[id], why));
+        if (done < tasks.length && next < tasks.length) spawn();
+      };
+      const expire = () => {
+        if (failed) return;
+        const why = `still running after ${opts.timeoutMs} ms`;
+        if (opts.onCrash) lose(why); else fail(new Error(`${why}: task ${JSON.stringify(tasks[current])}`));
+      };
+      const feed = () => {
+        if (next >= tasks.length) { current = -1; return; }
+        current = next++; w.postMessage({ id: current, task: tasks[current] });
+        if (opts.timeoutMs) timer = setTimeout(expire, opts.timeoutMs);
+      };
       workers.add(w);
       w.on('message', (m: { id: number; result: TOut; error?: string }) => {
-        if (failed) return;
+        if (failed || dead) return; // (an answer that arrives after the time was up is not counted twice)
+        clearTimeout(timer);
         if (m.error) { fail(new Error(m.error)); return; }
         current = -1;
         finishOne(m.id, m.result);
         if (done < tasks.length) feed();
       });
       w.on('error', (e: Error & { code?: string }) => {
-        if (failed) return;
-        workers.delete(w);
-        if (current >= 0 && opts.onCrash) {
-          const id = current; current = -1;
-          finishOne(id, opts.onCrash(tasks[id], e.code === 'ERR_WORKER_OUT_OF_MEMORY' ? `out of memory (over ${Math.round(mb * 1.5)} MB)` : String(e.message ?? e)));
-          if (done < tasks.length && next < tasks.length) spawn();
-        } else fail(e.code === 'ERR_WORKER_OUT_OF_MEMORY' ? new Error(`a worker ran out of memory (over ${Math.round(mb * 1.5)} MB) on task ${JSON.stringify(tasks[current])}`) : e);
+        if (failed || dead) return;
+        clearTimeout(timer);
+        if (current >= 0 && opts.onCrash) lose(e.code === 'ERR_WORKER_OUT_OF_MEMORY' ? `out of memory (over ${Math.round(mb * 1.5)} MB)` : String(e.message ?? e));
+        else { workers.delete(w); fail(e.code === 'ERR_WORKER_OUT_OF_MEMORY' ? new Error(`a worker ran out of memory (over ${Math.round(mb * 1.5)} MB) on task ${JSON.stringify(tasks[current])}`) : e); }
       });
       feed();
     };

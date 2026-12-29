@@ -69,7 +69,9 @@ export class AudioEngine {
 
   // ---------------------------------------------------------------- lifecycle
 
+  /** Cheap and safe to call on every press: it is called from inside input events. */
   unlock(): void {
+    if (this.ctx && this.ctx.state === 'running') return;
     if (!this.ctx) {
       const g = globalThis as any;
       const AC = g.AudioContext ?? g.webkitAudioContext;

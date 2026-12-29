@@ -60,6 +60,8 @@ export class Input {
   lastDevice: 'keys' | 'pad' = 'keys';
   /** something was pressed since the game last looked (used to unlock sound) */
   anyPress = false;
+  /** called from inside the DOM event of a key, mouse or touch press: the only place some browsers let sound start */
+  onGesture: (() => void) | null = null;
   private padMute = false;
   padConnected = false;
   /** when set, bound game keys do not act as menu keys (a text field has the keyboard) */
@@ -70,6 +72,10 @@ export class Input {
     this.pad = pad ?? JSON.parse(JSON.stringify(DEFAULT_PAD));
   }
   attach(target: Window): void {
+    // capture phase: heard even where a handler further in stops the event (the note box does).
+    // pointerup and touchend are here because a finger only counts as a gesture when it lifts.
+    for (const type of ['keydown', 'pointerdown', 'pointerup', 'mousedown', 'touchstart', 'touchend'])
+      target.addEventListener(type, () => this.onGesture?.(), { capture: true, passive: true });
     target.addEventListener('keydown', e => {
       if ((e.target as HTMLElement)?.tagName === 'TEXTAREA') return;
       this.anyPress = true;
