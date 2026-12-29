@@ -64,7 +64,7 @@ function policyInput(run: Run, pol: Policy, k: number, tgt: Foe | null, fire: bo
   return inp;
 }
 
-function candidates(run: Run, tgt: Foe | null): Policy[] {
+function candidates(run: Run, tgt: Foe | null, toLive = -1): Policy[] {
   const p = run.player, ab = p.abil, env = run.env;
   const has = (a: number) => (ab & (1 << a)) !== 0;
   const out: Policy[] = [];
@@ -83,6 +83,19 @@ function candidates(run: Run, tgt: Foe | null): Policy[] {
   out.push(mk('hopup', { jumpAt: 0, jumpHold: 7 }));
   if (has(AB.SKYHOP)) { for (const d of [-1, 0, 1]) out.push(mk('skyhop', { dir: d, jumpAt: 0, jumpHold: 20, jump2: 22, hold2: 20 })); if (!p.ground && p.airj) for (const d of [-1, 0, 1]) out.push(mk('airjump', { dir: d, jumpAt: 0, jumpHold: 20 })); }
   if (has(AB.DRIFT)) { for (const d of [-1, 0, 1]) out.push(mk('glide', { dir: d, jumpAt: 0, jumpHold: 18, jump2: 21, hold2: 200 })); if (!p.ground) for (const d of [-1, 0, 1]) out.push(mk('glideOn', { dir: d, jumpAt: 1, jumpHold: 200 })); }
+  // a floor shock is coming: leave the ground late enough to still be up when it ends
+  if (toLive > 0 && p.ground) {
+    for (const lead of [8, 16, 26]) {
+      const wait = Math.max(0, toLive - lead);
+      if (has(AB.DRIFT)) for (const d of [-1, 0, 1]) out.push(mk('glideAt', { pre: 0, preN: wait, dir: d, jumpAt: 0, jumpHold: 18, jump2: 21, hold2: 200 }));
+      if (has(AB.SKYHOP)) for (const d of [-1, 0, 1]) out.push(mk('skyhopAt', { pre: 0, preN: wait, dir: d, jumpAt: 0, jumpHold: 22, jump2: 26, hold2: 22 }));
+      if (has(AB.INVERT) && p.flipCd === 0) out.push(mk('flipAt', { pre: 0, preN: wait, tap: slotBit(p, AB.INVERT), tapAt: 0 }));
+      if (has(AB.WALLKICK)) for (const d of [-1, 1]) for (const late of [30, 42, 54]) out.push(mk('kickAt', { pre: 0, preN: wait, dir: d, jumpAt: 0, jumpHold: 22, jump2: late, hold2: 16 }));
+      if (has(AB.CLAWS)) for (const d of [-1, 1]) out.push(mk('wallAt', { pre: 0, preN: wait, dir: d, jumpAt: 0, jumpHold: 22, hold: IN.U }));
+      if (has(AB.TETHER) && env.anchors.length) out.push(mk('tetherAt', { pre: 0, preN: wait, hold: slotBit(p, AB.TETHER) | IN.U, jumpAt: 0, jumpHold: 10 }));
+      if (has(AB.BURROW) && tileAt(env, Math.floor(p.x / 16), Math.floor((p.y + HH + 2) / 16)) === T.SOIL) out.push(mk('burrowAt', { pre: 0, preN: wait, tap: slotBit(p, AB.BURROW) | IN.D, tapAt: 0, hold: IN.D }));
+    }
+  }
   if (has(AB.DASH) && p.dashCd === 0) { const b = slotBit(p, AB.DASH); for (const d of [-1, 1]) { out.push(mk('dash', { dir: d, tap: b | dbit(d), tapAt: 0 })); out.push(mk('dashLate', { dir: d, tap: b | dbit(d), tapAt: 8 })); out.push(mk('jumpdash', { dir: d, jumpAt: 0, jumpHold: 22, tap: b | dbit(d), tapAt: 24 })); } }
   if (has(AB.BLINK) && p.blinkCd === 0) { const b = slotBit(p, AB.BLINK); for (const d of [-1, 1]) { out.push(mk('blink', { dir: d, tap: b | dbit(d), tapAt: 0 })); out.push(mk('blinkLate', { dir: d, tap: b | dbit(d), tapAt: 8 })); } out.push(mk('blinkUp', { tap: b | IN.U, tapAt: 0 })); }
   if (has(AB.SLIDE) && p.ground) for (const d of [-1, 1]) { out.push(mk('slide', { pre: dbit(d), preN: 4, hold: IN.D, dir: d })); out.push(mk('slideLate', { pre: dbit(d), preN: 14, hold: IN.D, dir: d })); }
@@ -220,8 +233,11 @@ export function fightInput(run: Run, bot: FightBot, horizon = 60): number {
     if (bot.path) { bot.frames++; return bot.path[bot.pi++]; }
   }
   const bold = Math.min(8, 1 + bot.stall / 200);
+  // while a floor shock is pending, look far enough ahead to see it through
+  let toLive = -1;
+  for (const h of run.hz) if (h.k === HZ.FLOOR) { toLive = Math.max(0, h.warn - h.t); horizon = Math.max(horizon, Math.min(180, h.warn + h.live - h.t + 6)); }
   if (bot.decide <= 0 || bot.k >= 200) {
-    const cands = candidates(run, tgt);
+    const cands = candidates(run, tgt, toLive);
     const hp0 = run.player.hp, dealt0 = run.stats.dealt;
     let armor0 = 0; for (const f of run.foes) if (f.boss >= 0 && f.armor) armor0++;
     let best = cands[0], bs = -1e18;
@@ -233,7 +249,7 @@ export function fightInput(run: Run, bot: FightBot, horizon = 60): number {
       if (s > bs) { bs = s; best = c; }
     }
     // carrying on with the current plan is also an option (it may be mid-manoeuvre)
-    if (bot.pol !== P0 && bot.k > 0 && bot.k < 60) {
+    if (bot.pol !== P0 && bot.k > 0 && bot.k < 60 + bot.pol.preN) {
       const g = cloneRun(run);
       for (let k = 0; k < horizon && !g.over; k++) stepRun(g, policyInput(g, bot.pol, bot.k + k, target(g), true));
       const s = score(run, g, hp0, dealt0, armor0, bold) + 10;

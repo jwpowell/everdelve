@@ -665,12 +665,24 @@ function stepFoe(run: Run, f: Foe): void {
 }
 
 // ---- bosses ----
+/** How far the player is (px, along the floor) from the nearest thing a floor shock's ability works with. */
+function refugeDist(run: Run, ability: number): number {
+  const ft = run.fight, p = run.player, env = run.env;
+  if (ability === AB.WALLKICK || ability === AB.CLAWS) return Math.max(0, Math.min(p.x - ft.x0, ft.x1 - p.x));
+  let best = 1e9;
+  if (ability === AB.TETHER) { for (let i = 0; i < env.anchors.length; i += 2) best = Math.min(best, Math.abs(env.anchors[i] - p.x)); }
+  else if (ability === AB.BURROW) { const ty = Math.floor((ft.floorY + 2) / 16); if (ty >= 0 && ty < env.h) for (let x = 0; x < env.w; x++) if (env.t[ty * env.w + x] === T.SOIL) best = Math.min(best, Math.abs(x * 16 + 8 - p.x)); }
+  else return 0;
+  return best > 1e8 ? 0 : best;
+}
 function startSweep(run: Run, f: Foe, sd: SweepDef, speed: number): number {
   const ft = run.fight, p = run.player;
   if (sd.kind === SWEEP.FLOOR) {
-    run.hz.push({ k: HZ.FLOOR, x: ft.x0, y: ft.floorY, x2: ft.x1, y2: 0, w: 0, t: 0, warn: sd.warn, live: sd.dur, vx: 0, own: f.id, a: sd.ability, b: 0 });
+    // the warning is never shorter than the walk to what the ability needs (a wall, a ring, a bed of soil)
+    const warn = Math.min(400, Math.max(sd.warn, Math.round(70 + refugeDist(run, sd.ability) / 1.85)));
+    run.hz.push({ k: HZ.FLOOR, x: ft.x0, y: ft.floorY, x2: ft.x1, y2: 0, w: 0, t: 0, warn, live: sd.dur, vx: 0, own: f.id, a: sd.ability, b: 0 });
     event(run, 'sweepWarn', (ft.x0 + ft.x1) / 2, ft.floorY, sd.kind, sd.ability);
-    return sd.warn + sd.dur + 40;
+    return warn + sd.dur + 40;
   }
   // a wall of force crosses the arena, starting from the side the player is not on
   const fromLeft = p.x > (ft.x0 + ft.x1) / 2;

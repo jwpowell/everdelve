@@ -138,7 +138,8 @@ const TITLE_N = ['Warden', 'Keeper', 'Sentinel', 'Bulwark', 'Engine', 'Arbiter',
 /** Which boss attack answers to each ability. */
 export function sweepFor(ability: number, lowGrav: boolean): SweepDef | null {
   const over: SweepDef = { kind: SWEEP.OVER, ability, h: lowGrav ? 98 : 72, dur: 0, warn: 80 };
-  const floor = (warn: number): SweepDef => ({ kind: SWEEP.FLOOR, ability, h: 0, dur: lowGrav ? 80 : 52, warn });
+  // long enough that a plain jump (39 frames, 51 in low gravity) cannot wait it out, short enough to leave a comfortable window with the ability
+  const floor = (warn: number): SweepDef => ({ kind: SWEEP.FLOOR, ability, h: 0, dur: lowGrav ? 66 : 46, warn });
   switch (ability) {
     case AB.SKYHOP: case AB.COIL: case AB.SURGE: return over;
     case AB.DASH: case AB.BLINK: return { kind: SWEEP.THROUGH, ability, h: 0, dur: 0, warn: 80 };
@@ -162,6 +163,7 @@ export function makeBoss(rng: RNG, id: number, zone: number, biome: number, abil
   else { const s = sweepFor(ability, lowGrav); if (s) sweeps.push(s); }
   // a floor-wide shock and a ground boss do not mix (nowhere to be); ceiling gaps need a clear ceiling
   if (sweeps.some(s => s.kind === SWEEP.ABOVE) && chassis === CHASSIS.RAIL) chassis = CHASSIS.HOVER;
+  if (!final && sweeps.some(s => s.kind === SWEEP.FLOOR) && (chassis === CHASSIS.TREAD || chassis === CHASSIS.STOMP)) chassis = rng.pick([CHASSIS.HOVER, CHASSIS.RAIL]);
   const ground = chassis === CHASSIS.TREAD || chassis === CHASSIS.STOMP;
   const hw = final ? 30 : ground ? 24 : 22, hh = final ? 24 : ground ? 15 : 18;
   // mounts: two to start, then the fight changes shape
