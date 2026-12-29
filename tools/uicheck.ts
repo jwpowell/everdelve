@@ -58,7 +58,11 @@ const { browser, profile } = await launch(w, h, { profile: `uicheck-${process.pi
 const errors: string[] = [];
 try {
   page = await openGame(browser, w, h, '', errors);
-  await ev(`(() => { const g = window.everdelve; g.audio.log = []; })()`);
+  // keep a note of what the game asks of the sound engine, and let the real engine still do it
+  await ev(`(() => { const a = window.everdelve.audio, log = a.log = [];
+    for (const [name, note] of [['unlock', () => 'unlock'], ['setVolumes', (m, s, mu) => 'vol ' + m + ' ' + s + ' ' + mu], ['setScene', s => 'scene ' + s.mode + ' ' + s.biome], ['ui', k => 'ui ' + k], ['suspend', () => 'suspend'], ['resume', () => 'resume']]) {
+      const real = a[name].bind(a); a[name] = (...x) => { log.push(note(...x)); real(...x); };
+    } })()`);
 
   console.log('title');
   check(await screen() === 'title', 'the game opens on the title screen');
