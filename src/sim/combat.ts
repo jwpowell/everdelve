@@ -19,7 +19,7 @@ export interface Foe {
   hp: number; maxHp: number; face: number; up: number; ground: number;
   ms: number; mt: number; m: Mount[];
   awake: number; chill: number; hurt: number; hurtFlag: number; ward: number; wardT: number; open: number;
-  spawn: number; small: number; hx0: number; hx1: number; homeX: number; homeY: number; hitCd: number;
+  spawn: number; arrive: number; /* frames until a wave's enemy is really there: seen, but it neither acts nor hurts */ small: number; hx0: number; hx1: number; homeX: number; homeY: number; hitCd: number;
   boss: number; phase: number; trans: number; armor: number; seq: number; gapT: number; sealed: number; dir: number; tgt: number; stagger: number;
 }
 /** Things that hurt but are not bullets: beams, sweeping walls, live floors, shock waves, landing markers. */
@@ -93,7 +93,7 @@ export function spawnFoe(run: Run, typeId: number, x: number, y: number, up: num
     id: run.foeId++, type: typeId, x, y, vx: 0, vy: 0, hw: Math.max(4, Math.round(ft.hw * sc)), hh: Math.max(4, Math.round(ft.hh * sc)),
     hp: small ? Math.max(2, Math.round(ft.hp * 0.4)) : ft.hp, maxHp: 0, face: rnd(run) < 0.5 ? -1 : 1, up, ground: 0,
     ms: 0, mt: 30 + Math.floor(rnd(run) * 50), m: [],
-    awake: 0, chill: 0, hurt: 0, hurtFlag: 0, ward: 0, wardT: 0, open: 0, spawn, small, hx0: 0, hx1: 0, homeX: x, homeY: y, hitCd: 0,
+    awake: 0, chill: 0, hurt: 0, hurtFlag: 0, ward: 0, wardT: 0, open: 0, spawn, arrive: 0, small, hx0: 0, hx1: 0, homeX: x, homeY: y, hitCd: 0,
     boss: ft.boss, phase: 0, trans: 0, armor: 0, seq: 0, gapT: 90, sealed: 0, dir: 1, tgt: x, stagger: 0,
   };
   f.maxHp = f.hp;
@@ -177,7 +177,7 @@ export function damageFoe(run: Run, f: Foe, dmg: number, dx: number, src: number
   f.hp -= dmg; f.hurt = 8; f.hurtFlag = 1; f.awake = 1;
   run.stats.dealt += dmg;
   if (chill > 0) f.chill = Math.max(f.chill, f.boss >= 0 ? chill >> 1 : chill);
-  if (kb > 0 && f.boss < 0 && ft.move !== MOVE.ANCHOR) { f.vx += Math.sign(dx) * kb; if (ft.move === MOVE.FLOAT || ft.move === MOVE.DART) f.x += Math.sign(dx) * kb; }
+  if (kb > 0 && f.boss < 0 && ft.move !== MOVE.ANCHOR) { f.vx += Math.sign(dx) * kb; if ((ft.move === MOVE.FLOAT || ft.move === MOVE.DART) && !boxSolid(run.env, f.x + Math.sign(dx) * kb, f.y, f.hw, f.hh)) f.x += Math.sign(dx) * kb; } // (never into a wall: it could not get out again, nor be hit there)
   event(run, 'foeHit', f.x, f.y, dmg);
   if (f.hp <= 0) killFoe(run, f);
   return 1;
@@ -251,8 +251,9 @@ function volley(run: Run, x: number, y: number, ax: number, ay: number, scale: n
 export function aimOf(p: Player, inp: number): [number, number] {
   const l = (inp & IN.L) !== 0, r = (inp & IN.R) !== 0, u = (inp & IN.U) !== 0, d = (inp & IN.D) !== 0;
   let ax = p.face, ay = 0;
-  if (u) { ay = -1; ax = l ? -1 : r ? 1 : 0; }
-  else if (d && !p.ground && !p.cling) { ay = 1; ax = l ? -1 : r ? 1 : 0; }
+  // (never into the surface underfoot: that is the floor, or for an inverted player the ceiling, who aims DOWN into the room from there)
+  if (u && !(p.ground && p.grav < 0)) { ay = -1; ax = l ? -1 : r ? 1 : 0; }
+  else if (d && !(p.ground && p.grav > 0) && !p.cling) { ay = 1; ax = l ? -1 : r ? 1 : 0; }
   if (ax !== 0 && ay !== 0) { ax *= 0.7071; ay *= 0.7071; }
   return [ax, ay];
 }
@@ -473,6 +474,8 @@ function eshot(run: Run, x: number, y: number, vx: number, vy: number, kind: num
 
 // ---- attacks (shared by enemies and boss mounts) ----
 export const WIND = [0, 40, 44, 40, 54, 48, 32, 22], RECO = [0, 60, 80, 90, 90, 100, 56, 64];
+/** How long a wave's enemies show themselves before they are really there: time enough to step off the spot from standing. */
+export const ARRIVE = 40;
 const BELT_GAIN = 0.2; // px/frame of headway a walking enemy keeps against a belt
 export const BEAM_LIVE = 36, LUNGE_T = 24;
 export const RAIL_H = 100; // height of a hanging boss's rail above the arena floor (px, to the boss's centre)
@@ -576,6 +579,7 @@ function wantsAttack(run: Run, f: Foe, ft: FoeType, m: Mount): boolean {
 function stepFoe(run: Run, f: Foe): void {
   const ft = run.world.bestiary[f.type], env = run.env, p = run.player;
   if (f.hurt > 0) f.hurt--;
+  if (f.arrive > 0) { f.arrive--; return; }
   if (f.chill > 0) f.chill--;
   if (f.hitCd > 0) f.hitCd--;
   if (f.wardT > 0 && --f.wardT === 0 && ft.def === DEF.WARD && !f.small && f.ward <= 0) { f.ward = Math.ceil(f.maxHp * 0.35); event(run, 'wardUp', f.x, f.y); }
@@ -707,16 +711,18 @@ function stepFoe(run: Run, f: Foe): void {
 
 // ---- bosses ----
 /** How far the player is (px, along the floor) from the nearest thing a floor shock's ability works with. */
-function refugeDist(run: Run, ability: number): number {
+export function refugeDist(run: Run, ability: number): number {
   const ft = run.fight, p = run.player, env = run.env;
   if (ability === AB.WALLKICK || ability === AB.CLAWS) return Math.max(0, Math.min(p.x - ft.x0, ft.x1 - p.x));
   let best = 1e9;
   if (ability === AB.TETHER) { for (let i = 0; i < env.anchors.length; i += 2) best = Math.min(best, Math.abs(env.anchors[i] - p.x)); }
-  else if (ability === AB.BURROW) { const ty = Math.floor((ft.floorY + 2) / 16); if (ty >= 0 && ty < env.h) for (let x = 0; x < env.w; x++) if (env.t[ty * env.w + x] === T.SOIL) best = Math.min(best, Math.abs(x * 16 + 8 - p.x)); }
+  else if (ability === AB.BURROW) { // (any soil with open air over it: a bed lies in the floor of its own column, or on it)
+    for (let i = env.w; i < env.t.length; i++) if (env.t[i] === T.SOIL && !SOLID_T[env.t[i - env.w]]) best = Math.min(best, Math.abs((i % env.w) * 16 + 8 - p.x));
+  }
   else return 0;
   return best > 1e8 ? 0 : best;
 }
-function startSweep(run: Run, f: Foe, sd: SweepDef, speed: number): number {
+export function startSweep(run: Run, f: Foe, sd: SweepDef, speed: number): number {
   const ft = run.fight, p = run.player;
   if (sd.kind === SWEEP.FLOOR) {
     // the warning is never shorter than the walk to what the ability needs (a wall, a ring, a bed of soil)
@@ -890,7 +896,7 @@ function contact(run: Run): void {
       continue;
     }
     if (p.surgeT > 0 && (f.y - p.y) * p.grav < 0) { if (f.hitCd === 0) { damageFoe(run, f, 3, 0, 4, 0, 0); f.hitCd = 20; p.inv = Math.max(p.inv, 10); } continue; }
-    if (f.sealed) continue;
+    if (f.sealed || f.arrive > 0) continue;
     hurtPlayer(run, 1, f.x, false);
   }
 }
@@ -920,7 +926,7 @@ function stepFight(run: Run): void {
   if (next > 0) {
     if (ft.t < 40) return;
     ft.wave = next; ft.t = 0;
-    for (let i = 0; i < r.spawns.length; i++) { const s = r.spawns[i]; if (s.wave === next) { const f = spawnFoe(run, s.enemy, s.x, s.y, s.up, -1); f.awake = 1; f.m[0].cd = 50 + rnd(run) * 40; event(run, 'spawn', s.x, s.y, s.enemy); } }
+    for (let i = 0; i < r.spawns.length; i++) { const s = r.spawns[i]; if (s.wave === next) { const f = spawnFoe(run, s.enemy, s.x, s.y, s.up, -1); f.awake = 1; f.arrive = ARRIVE; f.m[0].cd = 50 - ARRIVE + rnd(run) * 40; event(run, 'spawn', s.x, s.y, s.enemy); } }
     return;
   }
   ft.state = 3;

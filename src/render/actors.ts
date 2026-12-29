@@ -3,7 +3,7 @@
 // always a shell that must open first, a pale slab is always armour, and the red-orange eye is always alive.
 import { Run } from '../sim/run';
 import { Player, HH, CH, COIL_T } from '../sim/player';
-import { Foe, Mount, Shot, Haz, HZ, WIND } from '../sim/combat';
+import { Foe, Mount, Shot, Haz, HZ, WIND, ARRIVE } from '../sim/combat';
 import { FoeType, BossDef, BODY, MOVE, ATK, TRIG, DEF, CHASSIS, ARMOR, SWEEP } from '../sim/foes';
 import { PickupDef } from '../gen/types';
 import { SF } from '../sim/arms';
@@ -188,6 +188,12 @@ export function drawFoe(g: G, f: Foe, ft: FoeType, skin: Skin, px: number, py: n
   g.save();
   g.translate(f.x, f.y + bob);
   if (!f.awake) g.globalAlpha = 0.72;
+  if (f.arrive > 0) { // on its way in: a ring closes on the spot and the body firms up inside it
+    const k = 1 - f.arrive / ARRIVE;
+    g.strokeStyle = C.eye; g.lineWidth = 1 + k; g.globalAlpha = 0.35 + 0.65 * k;
+    g.beginPath(); g.arc(0, 0, Math.max(hw, hh) + 3 + 16 * (1 - k), 0, TAU); g.stroke();
+    g.globalAlpha = 0.12 + 0.5 * k;
+  }
   // ---- how it moves (behind the body) ----
   switch (ft.move) {
     case MOVE.ANCHOR: {

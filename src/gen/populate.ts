@@ -19,8 +19,13 @@ function free(r: RoomDef, x: number, y: number, hw: number, hh: number): boolean
   return true;
 }
 
-/** Columns where an enemy may stand: clear of doors, of the obstacle and of the room's feature. */
-function columns(r: RoomDef): number[] {
+/**
+ * Columns where an enemy may stand: clear of doors, of the obstacle and of the room's feature. A fight room's
+ * enemies come once its doors are locked and its prize appears when they are gone, so there only the side doors
+ * are kept clear (that is where the player walks in): with the middle and the hatches left out too, a one-screen
+ * room can have no column left at all, and its fight would be over before it began.
+ */
+function columns(r: RoomDef, fight = false, doorway = 9): number[] {
   const ok: number[] = [];
   for (let x = 3; x < r.w - 3; x++) {
     const gy = r.ground[x];
@@ -29,12 +34,12 @@ function columns(r: RoomDef): number[] {
     if (r.t[gy * r.w + x - 1] !== T.SOLID || r.t[gy * r.w + x + 1] !== T.SOLID) continue; // not on a lip
     let bad = false;
     for (const d of r.doors) {
-      if (d.side === SIDE.L && x < 9 && Math.abs(gy - d.pos) < 6) bad = true;
-      if (d.side === SIDE.R && x > r.w - 10 && Math.abs(gy - d.pos) < 6) bad = true;
-      if (d.side >= 2 && x > d.pos - 4 && x < d.pos + 8) bad = true;
+      if (d.side === SIDE.L && x < doorway && Math.abs(gy - d.pos) < 6) bad = true;
+      if (d.side === SIDE.R && x > r.w - 1 - doorway && Math.abs(gy - d.pos) < 6) bad = true;
+      if (!fight && d.side >= 2 && x > d.pos - 4 && x < d.pos + 8) bad = true;
     }
     if (r.gate && x > r.gate.ox - 7 && x < r.gate.ox + r.gate.stamp.w + 6) bad = true;
-    if (r.feature && Math.abs(x * 16 + 8 - r.spot.x) < 88) bad = true;
+    if (!fight && r.feature && Math.abs(x * 16 + 8 - r.spot.x) < 88) bad = true;
     for (const pl of r.plates) if (Math.abs(pl.x - x) < 4) bad = true;
     if (!bad) ok.push(x);
   }
@@ -57,7 +62,7 @@ function levelGround(r: RoomDef, x: number): boolean {
   return Math.max(left, right) >= 4 && left + right + 1 >= 6;
 }
 
-function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false): SpawnDef | null {
+function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false, sideFloor = false): SpawnDef | null {
   const gy = r.ground[x];
   const px = x * 16 + 8;
   // how much headroom is there?
@@ -66,8 +71,9 @@ function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false):
   const room = gy - 1 - cy; // empty tiles above the floor
   const ceilSolid = SOLID_T[r.t[cy * r.w + x]] === 1 && r.t[cy * r.w + x] === T.SOLID;
   // (arena fights must be winnable with any weapon, so nothing there sits out of reach on the ceiling,
-  //  and whatever stands on the ground stands on the arena's main floor, the level of its centre, not up on a step at its edge)
-  const onMain = !floorOnly || gy === Math.floor(r.spot.y / 16);
+  //  and whatever stands on the ground stands on the arena's main floor, the level of its centre, not up on a step at its edge;
+  //  where that floor is little more than the pit round a hatch, the level ground beside it will do)
+  const onMain = !floorOnly || sideFloor || gy === Math.floor(r.spot.y / 16);
   switch (floorOnly && (ft.move === MOVE.CEIL || ft.move === MOVE.ANCHOR) ? MOVE.CRAWL : ft.move) {
     case MOVE.CEIL: {
       if (!ceilSolid || room < 4 || room > 12) return null;
@@ -88,6 +94,67 @@ function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false):
     default: {
       const y = gy * 16 - ft.hh;
       return onMain && levelGround(r, x) && free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
+    }
+  }
+}
+
+/** How many enemies an arena's wave has: 3 then 4 across two screens, 2 then 3 in one, and one more in the last zones (4 and up). */
+export const waveSize = (r: RoomDef, wave: number): number => (r.w > 32 ? 1 + wave : wave) + (r.zone >= 4 ? 1 : 0) + 1;
+/** Two waves for an arena, never fewer enemies than meant: random spots first, then every spot there is. */
+function fillArena(r: RoomDef, types: FoeType[], bestiary: FoeType[], rng: RNG): void {
+  const cols = columns(r, true), close = columns(r, true, 4); // (close: nearer the side doors, for rooms with one on each side of a pit)
+  // nothing that belongs on a ceiling; if none of the zone's own enemies finds a place, whatever flies does (any open column will do for it)
+  const near = bestiary.filter(t => t.boss < 0 && t.tier <= r.zone && t.move !== MOVE.CEIL).sort((a, b) => b.tier - a.tier);
+  const own = types.filter(t => t.move !== MOVE.CEIL), ok = own.length ? own : near.filter(t => t.tier >= r.zone - 1);
+  const fliers = near.filter(t => t.move === MOVE.FLOAT || t.move === MOVE.DART).slice(0, 2);
+  // (a few tries at each wave: where there is little room, whoever takes the middle of it leaves none for the others)
+  for (let wave = 1; wave <= 2; wave++) for (let again = 0; again < 8; again++) {
+    const n = waveSize(r, wave);
+    let have = 0;
+    r.spawns = r.spawns.filter(s => s.wave !== wave);
+    const add = (ft: FoeType, x: number, gap: number, side = false): void => {
+      const s = place(r, ft, x, rng, true, side);
+      if (!s || r.spawns.some(q => q.wave === wave && Math.abs(q.x - s.x) < gap)) return;
+      s.wave = wave; r.spawns.push(s); have++;
+    };
+    if (close.length) for (let i = 0; i < n; i++) { const h0 = have; for (let tries = 0; tries < 12 && have === h0; tries++) add(rng.pick(ok), rng.pick(cols.length ? cols : close), 40); }
+    for (const [set, gap, side] of [[ok, 40, false], [ok, 40, true], [fliers, 40, true], [ok, 26, true], [fliers, 26, true]] as [FoeType[], number, boolean][]) {
+      if (have >= n) break;
+      for (const x of rng.shuffle((side ? close : cols).slice())) for (const ft of rng.shuffle(set.slice())) if (have < n) add(ft, x, gap, side);
+    }
+    if (have >= n) break;
+  }
+}
+
+/** Beds of loose soil for a boss whose shock is dodged by burrowing: always there, each in the surface of its own stretch of floor. */
+function soilBeds(r: RoomDef): void {
+  const at = (x: number, y: number) => r.t[y * r.w + x];
+  const taken: number[] = []; // columns
+  // a stretch [a, a+n) of level rock floor with headroom, clear of hatches and other beds; returns its surface row
+  const level = (a: number, n: number): number => {
+    const g = r.ground[a];
+    if (a < 2 || a + n > r.w - 2 || g < 6) return -1;
+    for (let x = a - 1; x <= a + n; x++) {
+      if (r.ground[x] !== g || at(x, g) !== T.SOLID) return -1;
+      for (let y = g - 4; y < g; y++) if (at(x, y) !== T.EMPTY) return -1;
+      if (taken.includes(x)) return -1;
+      if (g === r.h - 1 && r.pickups.some(pk => Math.abs(pk.x - (x * 16 + 8)) < 20)) return -1;
+    }
+    return g;
+  };
+  for (const fx of [0.2, 0.5, 0.8]) {
+    const want = Math.round(r.w * fx) - 3;
+    bed: for (const n of [7, 5, 4]) for (let d = 0; d < r.w * 0.2; d++) for (const a of [want + d, want - d]) {
+      const g = level(a, n);
+      if (g < 0) continue;
+      for (let x = a; x < a + n; x++) {
+        taken.push(x);
+        // where the floor is the room's own bottom row nothing can be dug: there the bed is a low mound on top of it
+        if (g === r.h - 1) { r.t[(g - 1) * r.w + x] = T.SOIL; continue; }
+        r.t[g * r.w + x] = T.SOIL;
+        if (g + 1 < r.h - 1 && at(x, g + 1) === T.SOLID) r.t[(g + 1) * r.w + x] = T.SOIL;
+      }
+      break bed;
     }
   }
 }
@@ -185,33 +252,13 @@ export function populate(rooms: RoomDef[], abilities: number[], zoneBiome: numbe
         for (const fx of [0.22, 0.5, 0.78]) r.anchors.push(Math.round(r.w * 16 * fx), (floorRow - 7) * 16);
       }
       if (needs(AB.BURROW)) {
-        // beds of soil to dive into
-        for (const fx of [0.2, 0.5, 0.8]) {
-          const cx = Math.round(r.w * fx);
-          for (let x = cx - 3; x <= cx + 3; x++) for (let y = floorRow; y <= floorRow + 1; y++) {
-            if (x < 2 || x >= r.w - 2 || y >= r.h - 1) continue;
-            if (r.t[y * r.w + x] === T.SOLID && r.t[(y + 1) * r.w + x] === T.SOLID && r.t[y * r.w + x - 1] !== T.EMPTY && r.t[y * r.w + x + 1] !== T.EMPTY) r.t[y * r.w + x] = T.SOIL;
-          }
-        }
+        soilBeds(r); // beds of soil to dive into
       }
       void SWEEP;
       continue;
     }
     if (r.feature === 'arena') {
-      // two waves across the floor and the air above it; nothing that belongs on a ceiling
-      const cols = columns(r);
-      let ok = types.filter(t => t.move !== MOVE.CEIL);
-      if (!ok.length) ok = bestiary.filter(t => t.boss < 0 && t.tier <= r.zone && t.tier >= r.zone - 1 && t.move !== MOVE.CEIL);
-      if (cols.length) for (let wave = 1; wave <= 2; wave++) {
-        const n = 2 + wave + (r.zone >= 4 ? 1 : 0);
-        for (let i = 0; i < n; i++) {
-          for (let tries = 0; tries < 12; tries++) {
-            const s = place(r, rr.pick(ok), rr.pick(cols), rr, true);
-            if (!s || r.spawns.some(q => q.wave === wave && Math.abs(q.x - s.x) < 40)) continue;
-            s.wave = wave; r.spawns.push(s); break;
-          }
-        }
-      }
+      fillArena(r, types, bestiary, rr); // two waves across the floor and the air above it
       continue;
     }
     const cols = columns(r);
