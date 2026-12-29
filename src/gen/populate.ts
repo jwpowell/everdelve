@@ -41,6 +41,22 @@ function columns(r: RoomDef): number[] {
   return ok;
 }
 
+/**
+ * Can a player stand level with something on the floor of this column, at a distance? It needs a flat run of
+ * floor at its own height, at least 4 tiles long on one side (6 with its own tile and the other side), with
+ * 3 tiles of headroom all along. Without it a ground enemy sits on a little step and can only be hit at a slant.
+ */
+function levelGround(r: RoomDef, x: number): boolean {
+  const gy = r.ground[x];
+  const flat = (c: number) => c >= 1 && c < r.w - 1 && r.ground[c] === gy && r.t[gy * r.w + c] === T.SOLID
+    && r.t[(gy - 1) * r.w + c] === T.EMPTY && r.t[(gy - 2) * r.w + c] === T.EMPTY && r.t[(gy - 3) * r.w + c] === T.EMPTY;
+  if (gy < 4 || !flat(x)) return false;
+  let left = 0, right = 0;
+  while (flat(x - left - 1)) left++;
+  while (flat(x + right + 1)) right++;
+  return Math.max(left, right) >= 4 && left + right + 1 >= 6;
+}
+
 function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false): SpawnDef | null {
   const gy = r.ground[x];
   const px = x * 16 + 8;
@@ -49,7 +65,9 @@ function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false):
   while (cy > 0 && r.t[cy * r.w + x] === T.EMPTY) cy--;
   const room = gy - 1 - cy; // empty tiles above the floor
   const ceilSolid = SOLID_T[r.t[cy * r.w + x]] === 1 && r.t[cy * r.w + x] === T.SOLID;
-  // (arena fights must be winnable with any weapon, so nothing there sits out of reach on the ceiling)
+  // (arena fights must be winnable with any weapon, so nothing there sits out of reach on the ceiling,
+  //  and whatever stands on the ground stands on the arena's main floor, the level of its centre, not up on a step at its edge)
+  const onMain = !floorOnly || gy === Math.floor(r.spot.y / 16);
   switch (floorOnly && (ft.move === MOVE.CEIL || ft.move === MOVE.ANCHOR) ? MOVE.CRAWL : ft.move) {
     case MOVE.CEIL: {
       if (!ceilSolid || room < 4 || room > 12) return null;
@@ -59,7 +77,7 @@ function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false):
     case MOVE.ANCHOR: {
       if (ceilSolid && room >= 5 && room <= 10 && rng.chance(0.4)) { const y = (cy + 1) * 16 + ft.hh; if (free(r, px, y, ft.hw, ft.hh)) return { x: px, y, enemy: ft.id, up: -1, wave: 0 }; }
       const y = gy * 16 - ft.hh;
-      return free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
+      return onMain && levelGround(r, x) && free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
     }
     case MOVE.FLOAT: case MOVE.DART: {
       if (room < 5) return null;
@@ -69,7 +87,7 @@ function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false):
     }
     default: {
       const y = gy * 16 - ft.hh;
-      return free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
+      return onMain && levelGround(r, x) && free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
     }
   }
 }
@@ -137,7 +155,12 @@ export function populate(rooms: RoomDef[], abilities: number[], zoneBiome: numbe
     if (r.feature === 'boss' || r.feature === 'arena') {
       r.pickups.push({ gid: gid++, kind: 'core', id: r.zone, x: r.spot.x, y: r.spot.y - 14, after: true });
       const side = r.spot.x > r.w * 8 ? -1 : 1;
-      r.pickups.push({ gid: gid++, kind: r.feature === 'boss' ? 'mod' : 'maxhp', id: r.feature === 'boss' ? nextMod() : 0, x: r.spot.x + side * 48, y: r.spot.y - 14, after: true });
+      // the second prize stands on the floor of its own column (an arena floor may step: never bury it)
+      const sc = Math.floor(r.spot.x / 16), srow = Math.floor(r.spot.y / 16);
+      const floorAt = (c: number) => { const gy = r.ground[c]; return c > 2 && c < r.w - 3 && gy > 3 && gy < r.h && r.t[gy * r.w + c] === T.SOLID && r.t[(gy - 1) * r.w + c] === T.EMPTY && r.t[(gy - 2) * r.w + c] === T.EMPTY ? gy : -1; };
+      let px2 = r.spot.x + side * 48, py2 = r.spot.y, found = false;
+      for (const same of [true, false]) { for (const d of [3, 4, 2, 5, -3, -4, -2, -5, 6, -6]) { const c = sc + side * d, gy = floorAt(c); if (gy < 0 || (same && gy !== srow)) continue; px2 = c * 16 + 8; py2 = gy * 16; found = true; break; } if (found) break; }
+      r.pickups.push({ gid: gid++, kind: r.feature === 'boss' ? 'mod' : 'maxhp', id: r.feature === 'boss' ? nextMod() : 0, x: px2, y: py2 - 14, after: true });
     }
 
     // ---- enemies ----

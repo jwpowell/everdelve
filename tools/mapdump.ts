@@ -71,6 +71,16 @@ function drawSchematic(w: WorldDef, cell: number): Img {
     else if (r.feature === 'cache') img.rect(x + 3, y + 3, cell - 6, cell - 6, 0xffd700);
     else if (r.gate) img.rect(x + 3, y + 3, 2, 2, 0xffff80);
   }
+  // doors: a notch across the wall the two rooms share (white: open; orange: a shutter)
+  for (const r of w.rooms) for (const d of r.doors) {
+    if (d.to < r.id) continue;
+    const x = 2 + (r.cx - b.x0) * cell, y = 10 + (r.cy - b.y0) * cell;
+    const col = d.kind === 1 ? 0xff9020 : 0xffffff;
+    if (d.side === 0) img.rect(x - 1, y + Math.floor(d.pos / 18) * cell + (cell >> 1) - 1, 2, 2, col);
+    else if (d.side === 1) img.rect(x + r.cw * cell - 1, y + Math.floor(d.pos / 18) * cell + (cell >> 1) - 1, 2, 2, col);
+    else if (d.side === 2) img.rect(x + Math.floor(d.pos / 32) * cell + (cell >> 1) - 1, y - 1, 2, 2, col);
+    else img.rect(x + Math.floor(d.pos / 32) * cell + (cell >> 1) - 1, y + r.ch * cell - 1, 2, 2, col);
+  }
   img.text(2, 2, w.seed + ' ' + w.style, 0xffffff, 1);
   return img;
 }
@@ -84,12 +94,13 @@ if (mode === 'world') {
 } else if (mode === 'sheet') {
   const n = +(process.argv[3] ?? 10);
   const imgs: Img[] = [];
-  for (let i = 0; i < n; i++) imgs.push(drawSchematic(generateWorld((process.argv[4] ?? 'V') + i), 8));
+  for (let i = 0; i < n; i++) imgs.push(drawSchematic(generateWorld((process.argv[4] ?? 'V') + i), 10));
   const cols = 5, cw = Math.max(...imgs.map(i => i.w)) + 8, ch = Math.max(...imgs.map(i => i.h)) + 8;
   const sheet = new Img(cols * cw, Math.ceil(n / cols) * ch, 0x202020);
   imgs.forEach((im, i) => sheet.blit(im, (i % cols) * cw + 4, Math.floor(i / cols) * ch + 4));
-  sheet.save('out/sheet.png');
-  console.log('out/sheet.png', sheet.w, sheet.h);
+  const outName = process.argv[5] ?? 'out/sheet.png';
+  sheet.save(outName);
+  console.log(outName, sheet.w, sheet.h);
 } else if (mode === 'room') {
   const w = generateWorld(process.argv[3] ?? 'EVERDELVE');
   for (const id of (process.argv[4] ?? '0').split(',').map(Number)) {

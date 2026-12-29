@@ -1,6 +1,7 @@
 // World generation entry point: seed -> a complete, checked world.
 // Deterministic: the same seed always yields the same world. Attempts that fail a
 // guarantee are discarded and the next attempt (a fixed function of the seed) is tried.
+import { lightRoom } from './lights';
 import { parseSeed } from '../core/pool';
 import { RNG, hashStr, mix, normalizeSeed } from '../core/rng';
 import { populate } from './populate';
@@ -288,6 +289,7 @@ export function generateWorld(seedInput: string): WorldDef {
       const { route, backtrack, routeSecs } = checkAndRoute(plan, rooms, gates);
       const start = rooms[plan.startRoom];
       const pop = populate(rooms, plan.abilities, plan.zoneBiome, plan.finalRoom, nPickups, rng.fork('populate'), pool);
+      for (const r of rooms) lightRoom(r);
       return {
         seed, seedN, pool, abilities: plan.abilities, biomes: plan.biomes, rooms, gates,
         startRoom: plan.startRoom, startX: start.spot.x, startY: start.spot.y - 10,

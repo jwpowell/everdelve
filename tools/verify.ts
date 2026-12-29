@@ -6,11 +6,17 @@
 import { generateWorld } from '../src/gen/worldgen';
 import { WorldDef } from '../src/gen/types';
 import { hashStr, mix } from '../src/core/rng';
-import { ABILITIES } from '../src/core/consts';
-import { roomEnv, hatchOpen, travel, blocked, mouthCells } from '../src/bot/roomcheck';
+import { ABILITIES, T } from '../src/core/consts';
+import { BIOMES, PLAYER_GLOW } from '../src/gen/biomes';
+import { FEATURE_TILES } from '../src/gen/features';
+import { WAY_GAP } from '../src/gen/lights';
+import { Nav } from '../src/gen/nav';
+import { MOVE } from '../src/sim/foes';
+import { roomEnv, hatchOpen, travelAny, blocked, mouthCells } from '../src/bot/roomcheck';
 import { runPool, serve, isMainThread } from './pool';
+import { seedFor, STARTER_POOL } from '../src/core/pool';
 
-interface Out { seed: string; ok: boolean; fails: string[]; ms: number; rooms: number; gates: number; searches: number; states: number; teasers: number[]; combos: number; tests: number; biomes: number; routeSecs: number; maxBack: number; style: string; }
+interface Out { seed: string; ok: boolean; fails: string[]; ms: number; rooms: number; gates: number; searches: number; retried: number; states: number; teasers: number[]; combos: number; tests: number; biomes: number; routeSecs: number; maxBack: number; style: string; feat: number[]; /* per biome: plain rooms, of which showing the feature, obstacle rooms, of which showing it */ lights: number; }
 
 function digest(w: WorldDef): number {
   let h = 17;
@@ -31,8 +37,8 @@ function check(seed: string, quick: boolean): Out {
   const w = generateWorld(seed);
   const w2 = generateWorld(seed);
   if (digest(w) !== digest(w2)) fails.push('not deterministic');
-  let searches = 0, states = 0;
-  const count = (r: { states: number }) => { searches++; states += r.states; };
+  let searches = 0, states = 0, retried = 0; // retried: trips the ordinary guided search missed and another ordering found
+  const count = (r: { states: number; tries?: number; ok?: boolean }) => { searches++; states += r.states; if (r.ok && (r.tries ?? 1) > 1) retried++; };
 
   // ---- structure ----
   if (w.abilities.length !== 5 || new Set(w.abilities).size !== 5) fails.push('ability draw');
@@ -76,6 +82,99 @@ function check(seed: string, quick: boolean): Out {
   }
   if (Math.max(...w.backtrack) > 60) fails.push('backtrack over 60 s');
 
+  // ---- biome features and lights ----
+  const feat = new Array(BIOMES.length * 4).fill(0);
+  let lights = 0;
+  const FEAT_OF: number[][] = [[T.BOUNCE], [], [], [], [T.WATER], [T.BELT_L, T.BELT_R]];
+  for (const r of w.rooms) {
+    const g = r.gate;
+    const tOpen = r.t.slice();
+    for (const sh of r.shutters) tOpen[sh.y * r.w + sh.x] = sh.open;
+    const env = roomEnv(r, tOpen);
+    const hasTiles = r.t.some(v => FEATURE_TILES.includes(v));
+    const shows = r.biome === 1 ? r.cls === 'L' && env.grav < 1 : r.biome === 2 ? r.lights.length > 0 : r.biome === 3 ? r.cls === 'W' && r.wind !== 0 : r.t.some(v => FEAT_OF[r.biome].includes(v));
+    feat[r.biome * 4 + (g ? 2 : 0)]++; if (shows) feat[r.biome * 4 + (g ? 3 : 1)]++;
+    lights += r.lights.length;
+    if ((BIOMES[r.biome].cls === 'L') !== (r.cls === 'L') || (BIOMES[r.biome].cls === 'W') !== (r.cls === 'W' && r.wind !== 0)) fails.push(`room ${r.id}: physics class does not match its biome`);
+    const inStamp = (x: number, y: number) => !!g && x >= g.ox && x < g.ox + g.stamp.w && y >= g.oy && y < g.oy + g.stamp.h;
+    // -- where features may be
+    if (hasTiles) {
+      if (r.arena) fails.push(`room ${r.id}: biome feature in a fight room`);
+      for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+        const v = r.t[y * r.w + x];
+        if (!FEATURE_TILES.includes(v)) continue;
+        if (!FEAT_OF[r.biome].includes(v)) { fails.push(`room ${r.id}: another biome's feature tile`); y = r.h; break; }
+        if (g && x >= g.ox - 9 && x <= g.ox + g.stamp.w + 8) { fails.push(`room ${r.id}: feature tile within 9 columns of the obstacle`); y = r.h; break; }
+        if (v === T.WATER && (x === 0 || y === 0 || x === r.w - 1 || y === r.h - 1)) { fails.push(`room ${r.id}: water in the room's shell`); y = r.h; break; }
+      }
+      // -- no softlock: from inside every pool, on every springcap and on every belt, a door can be reached with no abilities
+      const nav = new Nav({ w: r.w, h: r.h, t: tOpen }, r.cls, r.wind);
+      for (const pool of nav.pools) if (!pool.ok) fails.push(`room ${r.id}: water not held in by walls and a floor`);
+      const starts: [number, string][] = [];
+      for (const pool of nav.pools) starts.push([pool.cells.reduce((a, b) => (b > a ? b : a)), 'pool']); // (its lowest row)
+      for (let y = 1; y < r.h; y++) for (let x = 1; x < r.w - 1; x++) {
+        const v = r.t[y * r.w + x];
+        if (v !== T.BOUNCE && v !== T.BELT_L && v !== T.BELT_R) continue;
+        let b = x;
+        while (b + 1 < r.w - 1 && r.t[y * r.w + b + 1] === v) b++;
+        if (r.t[(y - 1) * r.w + ((x + b) >> 1)] === T.EMPTY) starts.push([(y - 1) * r.w + ((x + b) >> 1), v === T.BOUNCE ? 'springcap' : 'belt']);
+        x = b;
+      }
+      for (const [cell, what] of starts) {
+        const cx = cell % r.w;
+        const area = g ? ((cx < g.ox) === !g.mirrored ? 0 : 1) : 0;
+        const goals = r.doors.map((d, i) => (d.area === area ? r.doorCells[i] : -1)).filter(c => c >= 0);
+        if (!goals.length && g) goals.push(area === 0 ? mouthCells(r, g).near : mouthCells(r, g).far);
+        let out = false;
+        for (const to of goals) { const res = travelAny(r, env, cell, to, 0, 1500000); count(res); if (res.ok) { out = true; break; } }
+        if (!out) fails.push(`room ${r.id}: no way out of a ${what} without abilities`);
+      }
+    }
+    // -- enemies stand clear of the features
+    for (const sp of r.spawns) {
+      const tx = Math.floor(sp.x / 16), ty = Math.floor(sp.y / 16);
+      if (r.t[ty * r.w + tx] === T.WATER) fails.push(`room ${r.id}: enemy placed in water`);
+      const mv = w.bestiary[sp.enemy].move;
+      if (sp.up === 1 && mv !== MOVE.FLOAT && mv !== MOVE.DART) {
+        let y = ty; while (y < r.h - 1 && r.t[y * r.w + tx] === T.EMPTY) y++;
+        const under = r.t[y * r.w + tx];
+        if (y - ty <= 2 && (under === T.BELT_L || under === T.BELT_R || under === T.BOUNCE || under === T.WATER)) fails.push(`room ${r.id}: ground enemy placed on a ${under === T.BOUNCE ? 'springcap' : under === T.WATER ? 'pool' : 'belt'}`);
+      }
+    }
+    // -- lights: doors, mouths, pickups, plates, the feature spot
+    const litAt = (x: number, y: number, slack = 0) => r.lights.some(l => Math.hypot(l.x - x, l.y - y) <= l.r + slack);
+    const cellXY = (c: number): [number, number] => { const cx = c % r.w; return [cx * 16 + 8, ((c - cx) / r.w) * 16 + 8]; };
+    const need: [number, number, string][] = [];
+    r.doorCells.forEach((c, i) => need.push([...cellXY(c), `door ${i}`]));
+    if (g) { const m = mouthCells(r, g); need.push([...cellXY(m.near), 'near mouth'], [...cellXY(m.far), 'far mouth']); }
+    for (const pk of r.pickups) need.push([pk.x, pk.y, 'pickup']);
+    for (const pl of r.plates) need.push([pl.x * 16 + 8, pl.y * 16 + 8, 'plate']);
+    if (r.feature) need.push([r.spot.x, r.spot.y - 8, 'feature spot']);
+    for (const [x, y, what] of need) if (!litAt(x, y)) fails.push(`room ${r.id}: no light at its ${what.replace(/ \d+$/, '')}`);
+    if (r.lights.length > 60) fails.push(`room ${r.id}: ${r.lights.length} lights`);
+    if (BIOMES[r.biome].dark) {
+      // every spike outside the obstacle is lit; the ways between doors and to the obstacle are never darker than the player's glow can bridge
+      for (let y = 1; y < r.h - 1; y++) for (let x = 1; x < r.w - 1; x++) if (r.t[y * r.w + x] === T.SPIKE && !inStamp(x, y) && !litAt(x * 16 + 8, y * 16 + 8, 8)) { fails.push(`room ${r.id}: unlit spikes in the dark`); y = r.h; break; }
+      const nav = new Nav({ w: r.w, h: r.h, t: tOpen }, r.cls, r.wind);
+      const way = (from: number, to: number) => {
+        const p = nav.path(from, to);
+        if (!p) return;
+        for (let i = 0; i + 1 < p.length; i++) {
+          const [x0, y0] = cellXY(p[i]), [x1, y1] = cellXY(p[i + 1]);
+          const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 16));
+          for (let k = 0; k <= n; k++) if (!litAt(x0 + ((x1 - x0) * k) / n, y0 + ((y1 - y0) * k) / n, WAY_GAP)) { fails.push(`room ${r.id}: a dark stretch on the way between doors`); return; }
+        }
+      };
+      const n = r.doors.length;
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) if (i !== j && r.doors[i].area === r.doors[j].area) way(r.doorCells[i], r.doorCells[j]);
+        if (g) { const m = mouthCells(r, g); if (r.doors[i].area === 0) way(r.doorCells[i], m.near); else way(m.far, r.doorCells[i]); }
+      }
+      // through the obstacle itself: lamps no farther apart than a screen's worth of dark
+      if (g) { const m = mouthCells(r, g); const [ax, ay] = cellXY(m.near), [bx, by] = cellXY(m.far); const n = Math.ceil(Math.hypot(bx - ax, by - ay) / 16); for (let k = 0; k <= n; k++) if (!litAt(ax + ((bx - ax) * k) / n, ay + ((by - ay) * k) / n, PLAYER_GLOW)) { fails.push(`room ${r.id}: obstacle not lit through`); break; } }
+    }
+  }
+
   // ---- physics ----
   for (const r of w.rooms) {
     // (loop shutters are checked open: closed, their doorway is a wall by design)
@@ -86,7 +185,7 @@ function check(seed: string, quick: boolean): Out {
     // door to door, no abilities, both directions
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
       if (i === j || r.doors[i].area !== r.doors[j].area) continue;
-      const res = travel(r, env, r.doorCells[i], r.doorCells[j], 0); count(res);
+      const res = travelAny(r, env, r.doorCells[i], r.doorCells[j], 0, 1500000); count(res);
       if (!res.ok) fails.push(`room ${r.id} (${r.role}): door ${i} -> ${j} not walkable${res.capped ? ' (capped)' : ''}`);
     }
     const g = r.gate;
@@ -101,7 +200,7 @@ function check(seed: string, quick: boolean): Out {
       if (nearDoor >= 0) legs.unshift([from, near, 0]);
       if (farDoor >= 0) legs.push([far, to, 0]);
       for (const [a, b, m] of legs) {
-        const res = travel(r, env, a, b, m, 3000000); count(res);
+        const res = travelAny(r, env, a, b, m, 3000000); count(res);
         if (!res.ok) { fails.push(`room ${r.id}: ${g.spec.fam}(${g.spec.p})${g.spec.variant} ${m ? 'not passable with its abilities' : 'mouth and door not connected'} [${g.purpose}]${res.capped ? ' (capped)' : ''}`); break; }
       }
     }
@@ -119,7 +218,7 @@ function check(seed: string, quick: boolean): Out {
       if (farDoor >= 0) back.unshift([to, far]);
       if (nearDoor >= 0) back.push([near, from]);
       for (const [a, b] of back) {
-        const res = travel(r, env2, a, b, 0, 3000000); count(res);
+        const res = travelAny(r, env2, a, b, 0, 3000000); count(res);
         if (!res.ok) { fails.push(`room ${r.id}: ${g.spec.fam}(${g.spec.p})${g.spec.variant} cannot be returned through${res.capped ? ' (capped)' : ''}`); break; }
       }
       // each plate can be reached from the far side once the hatches beyond it are open
@@ -127,32 +226,41 @@ function check(seed: string, quick: boolean): Out {
         const t3 = r.t.slice();
         for (let hj = g.stamp.hatches.length - 1; hj > hi; hj--) { const e = g.stamp.hatches[hj].edits; for (let i = 0; i < e.length; i += 3) t3[(g.oy + e[i + 1]) * r.w + g.ox + e[i]] = e[i + 2]; }
         const hh = g.stamp.hatches[hi];
-        const res2 = travel(r, roomEnv(r, t3), far, (g.oy + hh.y) * r.w + g.ox + hh.x, 0); count(res2);
+        const res2 = travelAny(r, roomEnv(r, t3), far, (g.oy + hh.y) * r.w + g.ox + hh.x, 0, 1500000); count(res2);
         if (!res2.ok) fails.push(`room ${r.id}: hatch plate unreachable from the far side`);
       }
     }
   }
-  return { seed, ok: fails.length === 0, fails, ms: Date.now() - t0, rooms: w.rooms.length, gates: w.gates.length, searches, states, teasers, combos, tests, biomes: usedBiomes.size, routeSecs: w.routeSecs, maxBack: Math.max(...w.backtrack), style: w.style };
+  return { seed, ok: fails.length === 0, fails, ms: Date.now() - t0, rooms: w.rooms.length, gates: w.gates.length, searches, retried, states, teasers, combos, tests, biomes: usedBiomes.size, routeSecs: w.routeSecs, maxBack: Math.max(...w.backtrack), style: w.style, feat, lights };
 }
 
 async function main() {
   const N = +(process.argv[2] ?? 20);
   const prefix = process.argv[3] && !process.argv[3].startsWith('--') ? process.argv[3] : 'Q';
   const quick = process.argv.includes('--quick');
-  const tasks = Array.from({ length: N }, (_, i) => ({ seed: prefix + i, quick }));
+  const one = process.argv.find(a => a.startsWith('--seed='));
+  const starter = process.argv.includes('--starter'); // seeds drawn from the starter pool
+  if (one) {
+    // one seed (or several, comma separated), in this thread, with every failure printed
+    for (const sd of one.slice(7).split(',')) { const o = check(sd, quick); console.log(`${sd}: ${o.ok ? 'ok' : 'FAIL'} (${(o.ms / 1000).toFixed(1)} s, ${o.searches} searches, ${o.retried} retried, ${(o.states / 1e6).toFixed(1)}M states)`); for (const f of o.fails) console.log('   ' + f); }
+    return;
+  }
+  const tasks = Array.from({ length: N }, (_, i) => ({ seed: starter ? seedFor(prefix + i, STARTER_POOL) : prefix + i, quick }));
   const t0 = Date.now();
   let done = 0;
   const res = await runPool<{ seed: string; quick: boolean }, Out>(tasks, { onResult: () => { done++; if (done % 100 === 0) console.log(`  ${done}/${N} (${((Date.now() - t0) / 1000).toFixed(0)}s)`); } });
   const bad = res.filter(r => !r.ok);
   const kinds = new Map<string, { n: number; ex: string }>();
   for (const r of bad) for (const f of r.fails) {
-    const k = f.replace(/room \d+/, 'room').replace(/\(\d+\)/, '(p)').replace(/door \d+ -> \d+/, 'door').replace(/held=\d+/, '').replace(/lobe \d/, 'lobe');
+    const k = f.replace(/room \d+/, 'room').replace(/: \d+ lights/, ': N lights').replace(/\(\d+\)/, '(p)').replace(/door \d+ -> \d+/, 'door').replace(/held=\d+/, '').replace(/lobe \d/, 'lobe');
     const e = kinds.get(k) ?? { n: 0, ex: r.seed + ': ' + f }; e.n++; kinds.set(k, e);
   }
   const sum = (f: (o: Out) => number) => res.reduce((s, o) => s + f(o), 0);
   console.log(`${N} seeds in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${N - bad.length} pass, ${bad.length} fail`);
-  console.log(`  per world: ${(sum(o => o.ms) / N / 1000).toFixed(1)} s, ${(sum(o => o.rooms) / N).toFixed(0)} rooms, ${(sum(o => o.gates) / N).toFixed(1)} obstacles, ${(sum(o => o.searches) / N).toFixed(0)} physics searches, ${(sum(o => o.states) / N / 1e6).toFixed(1)}M states`);
+  console.log(`  per world: ${(sum(o => o.ms) / N / 1000).toFixed(1)} s, ${(sum(o => o.rooms) / N).toFixed(0)} rooms, ${(sum(o => o.gates) / N).toFixed(1)} obstacles, ${(sum(o => o.searches) / N).toFixed(0)} physics searches (${(sum(o => o.retried) / N).toFixed(2)} found only by a second ordering), ${(sum(o => o.states) / N / 1e6).toFixed(1)}M states`);
   console.log(`  tests per world ${(sum(o => o.tests) / N).toFixed(1)}, combined-ability tests ${(sum(o => o.combos) / N).toFixed(1)}, biomes ${(sum(o => o.biomes) / N).toFixed(2)}, route walk ${(sum(o => o.routeSecs) / N).toFixed(0)} s, worst backtrack ${Math.max(...res.map(o => o.maxBack))} s`);
+  const fs = (i: number) => sum(o => o.feat[i]);
+  console.log(`  biome rule shown (rooms without an obstacle / with one): ${BIOMES.map((b, i) => `${b.key} ${fs(i * 4) ? Math.round((100 * fs(i * 4 + 1)) / fs(i * 4)) : 0}% / ${fs(i * 4 + 2) ? Math.round((100 * fs(i * 4 + 3)) / fs(i * 4 + 2)) : 0}%`).join(', ')}; lights per room ${(sum(o => o.lights) / sum(o => o.rooms)).toFixed(1)}`);
   const tz = [0, 1, 2, 3, 4].map(k => res.filter(o => o.teasers[k] > 0).length);
   console.log(`  obstacle seen beside the route before its ability is owned: ${tz.map((n, k) => `#${k + 1} ${((100 * n) / N).toFixed(0)}%`).join('  ')}`);
   for (const [k, v] of [...kinds].sort((a, b) => b[1].n - a[1].n).slice(0, 25)) console.log(String(v.n).padStart(6), k, '   e.g.', v.ex);

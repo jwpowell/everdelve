@@ -17,8 +17,17 @@ function footing(t: number): number {
   return SOLID_T[t] ? 2 : 0;
 }
 
+/**
+ * A body of water. Water is not air: no jump is planned through it. It is crossed by wading or swimming,
+ * which the real physics allows at any depth (tools/probe7.ts): in from any bank, out at a bank whose floor
+ * is level with the surface or one tile above it. `ok` is false if the water is not held by walls and a floor.
+ */
+export interface Pool { cells: number[]; banks: number[]; rise: number[]; ok: boolean; }
+
 export class Nav {
   w: number; h: number; t: Uint8Array;
+  pools: Pool[] = [];
+  private poolEdges = new Map<number, number[]>(); // bank cell -> [to, frames, ...]
   stand: Uint8Array; // footing class per cell (the cell the feet are in)
   moves: AtlasMove[];
   comfyOnly: boolean;
@@ -34,6 +43,52 @@ export class Nav {
       if (!air(t[y * w + x])) continue;
       if (y > 0 && !air(t[(y - 1) * w + x]) && t[(y - 1) * w + x] !== T.ONEWAY) continue; // (the head only pokes 4px into the cell above)
       this.stand[y * w + x] = footing(t[(y + 1) * w + x]);
+    }
+    this.findPools();
+  }
+  private findPools(): void {
+    const { w, h, t, stand } = this;
+    let seen: Uint8Array | null = null;
+    for (let i0 = 0; i0 < w * h; i0++) {
+      if (t[i0] !== T.WATER || (seen && seen[i0])) continue;
+      seen ??= new Uint8Array(w * h);
+      const pool: Pool = { cells: [], banks: [], rise: [], ok: true };
+      const stack = [i0]; seen[i0] = 1;
+      while (stack.length) {
+        const i = stack.pop()!;
+        pool.cells.push(i);
+        const x = i % w, y = (i - x) / w;
+        for (let k = 0; k < 4; k++) {
+          const nx = x + (k === 0 ? 1 : k === 1 ? -1 : 0), ny = y + (k === 2 ? 1 : k === 3 ? -1 : 0);
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) { pool.ok = false; continue; }
+          const j = ny * w + nx, v = t[j];
+          if (v === T.WATER) { if (!seen[j]) { seen[j] = 1; stack.push(j); } continue; }
+          if (k === 3) { if (v !== T.EMPTY) pool.ok = false; continue; } // open air over the surface
+          if (v !== T.SOLID) pool.ok = false; // walls and floor
+        }
+      }
+      // banks beside the surface
+      for (const i of pool.cells) {
+        const x = i % w, ys = (i - x) / w;
+        if (ys < 3 || t[i - w] !== T.EMPTY) continue;
+        for (const dir of [-1, 1]) for (const rise of [0, 1]) {
+          const xb = x + dir, yb = ys - 1 - rise;
+          if (xb < 1 || xb >= w - 1 || yb < 2) continue;
+          const b = yb * w + xb;
+          if (stand[b] !== 2 || t[b - w] !== T.EMPTY || pool.banks.includes(b)) continue;
+          let clear = true;
+          for (let yy = ys - 2 - rise; yy < ys; yy++) if (t[yy * w + x] !== T.EMPTY) clear = false;
+          if (clear) { pool.banks.push(b); pool.rise.push(rise); }
+        }
+      }
+      if (pool.ok) for (let a = 0; a < pool.banks.length; a++) for (let b = 0; b < pool.banks.length; b++) {
+        if (a === b) continue;
+        const from = pool.banks[a], to = pool.banks[b];
+        let e = this.poolEdges.get(from);
+        if (!e) this.poolEdges.set(from, e = []);
+        e.push(to, 34 + 9.5 * Math.abs((from % w) - (to % w)) + 14 * pool.rise[b]);
+      }
+      this.pools.push(pool);
     }
   }
   private maskFree(x: number, y: number, mv: AtlasMove, mask: Int8Array): boolean {
@@ -73,8 +128,13 @@ export class Nav {
         if ((walkOnly || st === 1) && !walk) continue;
         let ok = false;
         for (const mask of mv.masks) if (this.maskFree(x, y, mv, mask)) { ok = true; break; }
+        // comfortable here too: the jump one tile longer would also clear what lies over the gap
+        if (ok && this.comfyOnly && mv.slack) { ok = false; for (const mask of mv.slack) if (this.maskFree(x, y, mv, mask)) { ok = true; break; } }
         if (ok) { to.push(j); fr.push(mv.f); }
       }
+      // wade or swim across a pool to another of its banks
+      const pe = this.poolEdges.get(i);
+      if (pe) for (let k = 0; k < pe.length; k += 2) { to.push(pe[k]); fr.push(pe[k + 1]); }
       // walk off a ledge and fall straight down, however far
       if (stand[i] === 2) for (const dir of [-1, 1]) {
         const tx = x + dir;
@@ -149,6 +209,21 @@ export class Nav {
   reach(starts: number[]): Float32Array {
     if (!this.gStart) this.build();
     return this.dijkstra(starts, this.gStart!, this.gTo, this.gF);
+  }
+  /** The cells of a quickest way from one standable cell to another, both included (null if there is none). */
+  path(from: number, to: number): number[] | null {
+    const d = this.reachTo([to]);
+    if (!(d[from] < Infinity)) return null;
+    const gs = this.gStart!, gt = this.gTo, gf = this.gF;
+    const out = [from];
+    let cur = from;
+    for (let guard = 0; cur !== to && guard < 4000; guard++) {
+      let best = -1, bd = Infinity;
+      for (let e = gs[cur]; e < gs[cur + 1]; e++) { const v = gf[e] + d[gt[e]]; if (v < bd) { bd = v; best = gt[e]; } }
+      if (best < 0) return null;
+      cur = best; out.push(cur);
+    }
+    return cur === to ? out : null;
   }
   /** Frames from every standable cell to the nearest of the given cells (Infinity if it cannot get there). */
   reachTo(targets: number[]): Float32Array {
