@@ -41,6 +41,10 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   - `foefeat.ts N [prefix] [--as=hop|crawl]` — every enemy placed among springcaps, water or belts, run for a minute: stuck, in a wall, jittering?
   - `preview.ts f:"seed=F0&fps=900" [--gpu] [--size=WxH]` — frame pacing of the renderer on real animation frames
     (every arena in turn, or only the room given with `room=`).
+  - `seeds.ts SEED...` — one line per seed (abilities, biomes by zone, layout style, start weapon, bosses, size): for choosing seeds to try.
+- `bash tools/suite.sh [step ...]` — **every check, once, on the tree as it stands** (no step named = all). Logs and
+  `summary.txt` in `out/suite/`. Wide jobs run one at a time on all threads, the browser checks side by side, frame pacing alone.
+  Run it once on main after merging; an agent fixing one thing runs its repro and the steps its change can break, not the suite.
 - **Memory**: `run.mjs` runs every tool in its own systemd scope with a memory cap (`EVERDELVE_MEM`, default 24G, 0 = off) and
   `tools/pool.ts` sizes the worker pool by memory (`mb` per worker; `EVERDELVE_THREADS`, `EVERDELVE_BUDGET_MB`). A runaway job
   once took the whole terminal session down (56 GB); never launch a wide job without the cap, and measure one instance first.
