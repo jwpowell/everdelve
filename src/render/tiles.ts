@@ -109,11 +109,14 @@ export function drawChunk(g: G, t: Uint8Array, rw: number, rh: number, depth: Ui
     const v = t[y * rw + x];
     if (v !== T.SOLID) continue;
     const px = X(x), py = Y(y), w = W(x), h = Hh(y);
-    const up = !terrain(at(x, y - 1)), dn = !terrain(at(x, y + 1)), lf = !terrain(at(x - 1, y)), rt = !terrain(at(x + 1, y));
+    // (a belt or a springcap set into the ground covers the rock around it: no lit edge there)
+    const bare = (q: number) => !terrain(q) && q !== T.BOUNCE && q !== T.BELT_L && q !== T.BELT_R;
+    const up = bare(at(x, y - 1)), dn = bare(at(x, y + 1)), lf = bare(at(x - 1, y)), rt = bare(at(x + 1, y));
     if (lf) { g.fillStyle = rgba(skin.rim, 0.5); g.fillRect(px, py, Math.ceil(1.5 * u), h); }
     if (rt) { g.fillStyle = rgba(skin.rim, 0.5); g.fillRect(px + w - Math.ceil(1.5 * u), py, Math.ceil(1.5 * u), h); }
     if (dn) { g.fillStyle = rgba(skin.rockDeep, 0.9); g.fillRect(px, py + h - Math.ceil(2 * u), w, Math.ceil(2 * u)); g.fillStyle = rgba(skin.rim, 0.28); g.fillRect(px, py + h - Math.ceil(u), w, Math.ceil(u)); }
-    if (up) {
+    if (up && at(x, y - 1) === T.WATER) { g.fillStyle = rgba(skin.rim, 0.45); g.fillRect(px, py, w, Math.ceil(2 * u)); } // under water: only a hint
+    else if (up) {
       g.fillStyle = skin.rim; g.fillRect(px, py, w, Math.ceil(3 * u));
       g.fillStyle = skin.rimLight; g.fillRect(px, py, w, Math.ceil(u));
     }

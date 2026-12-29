@@ -1,7 +1,7 @@
 // Fighting: the player's shots, enemies built from parts, bosses, and everything they throw.
 // Deterministic and browser-free like the rest of the sim.
 import { T, SOLID_T, SHOTBLOCK_T, OPAQUE_T, IN, AB } from '../core/consts';
-import { Env, Player, HW, HH, CH, tileAt } from './player';
+import { Env, Player, HW, HH, CH, tileAt, BELT_V, BOUNCE_LO, WATER_FALL, WATER_GRAV, WATER_SLOW } from './player';
 import { Gun, SF } from './arms';
 import { FoeType, BossDef, MOVE, ATK, TRIG, DEF, CHASSIS, SWEEP, ARMOR, SweepDef } from './foes';
 import type { Run } from './run';
@@ -47,8 +47,10 @@ function floorAt(env: Env, x: number, y: number, up: number): boolean {
   const t = tileAt(env, Math.floor(x / 16), Math.floor(y / 16));
   return SOLID_T[t] === 1 || (up > 0 && t === T.ONEWAY);
 }
+/** Is there anything solid in this box? The edge of the room counts: enemies do not leave through its doors. */
 function boxSolid(env: Env, x: number, y: number, hw: number, hh: number): boolean {
   const x0 = Math.floor((x - hw) / 16), x1 = Math.floor((x + hw - 0.01) / 16), y0 = Math.floor((y - hh) / 16), y1 = Math.floor((y + hh - 0.01) / 16);
+  if (x0 < 0 || y0 < 0 || x1 >= env.w || y1 >= env.h) return true;
   for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) if (SOLID_T[tileAt(env, tx, ty)]) return true;
   return false;
 }
@@ -69,7 +71,21 @@ function rayEnd(env: Env, x: number, y: number, ax: number, ay: number, max: num
 }
 const php = (p: Player) => (p.crouch ? CH : HH);
 
+/** What moves the thing whose edge is at (x, y): -1 or 1 on a belt, else 0. */
+function beltAt(env: Env, x: number, y: number): number {
+  const t = tileAt(env, Math.floor(x / 16), Math.floor(y / 16));
+  return t === T.BELT_L ? -1 : t === T.BELT_R ? 1 : 0;
+}
+
 // ---- spawning ----
+/** The stretch of floor (or ceiling) a walking enemy keeps to: as far as it runs level, 200 px at most, inside the room. */
+function setHome(env: Env, f: Foe): void {
+  let a = f.x, b = f.x;
+  const fy = f.y + f.up * (f.hh + 3);
+  while (a > f.x - 200 && a > 16 && floorAt(env, a - 8, fy, f.up) && !solidAt(env, a - 8, f.y)) a -= 8;
+  while (b < f.x + 200 && b < env.w * 16 - 16 && floorAt(env, b + 8, fy, f.up) && !solidAt(env, b + 8, f.y)) b += 8;
+  f.hx0 = a - 2; f.hx1 = b + 2;
+}
 export function spawnFoe(run: Run, typeId: number, x: number, y: number, up: number, spawn: number, small = 0): Foe {
   const ft = run.world.bestiary[typeId];
   const sc = small ? 0.65 : 1;
@@ -84,13 +100,8 @@ export function spawnFoe(run: Run, typeId: number, x: number, y: number, up: num
   if (ft.def === DEF.WARD && !small) f.ward = Math.ceil(f.maxHp * 0.35);
   const env = run.env;
   // home range: the stretch of floor it stands on
-  if (ft.move === MOVE.CRAWL || ft.move === MOVE.CEIL || ft.move === MOVE.HOP) {
-    let a = x, b = x;
-    const fy = y + up * (f.hh + 3);
-    while (a > x - 200 && floorAt(env, a - 8, fy, up) && !solidAt(env, a - 8, y)) a -= 8;
-    while (b < x + 200 && floorAt(env, b + 8, fy, up) && !solidAt(env, b + 8, y)) b += 8;
-    f.hx0 = a - 2; f.hx1 = b + 2;
-  } else { f.hx0 = x - 160; f.hx1 = x + 160; }
+  if (ft.move === MOVE.CRAWL || ft.move === MOVE.CEIL || ft.move === MOVE.HOP) setHome(env, f);
+  else { f.hx0 = x - 160; f.hx1 = x + 160; }
   if (ft.boss >= 0) {
     const bd = run.world.bosses[ft.boss];
     f.hw = bd.hw; f.hh = bd.hh; f.hp = f.maxHp = bd.hp;
@@ -189,7 +200,7 @@ function killFoe(run: Run, f: Foe): void {
     return;
   }
   if (ft.def === DEF.SPLIT && !f.small) {
-    for (const s of [-1, 1]) { const c = spawnFoe(run, f.type, f.x + s * 6, f.y, f.up, -1, 1); c.vx = s * 1.2; c.vy = -2 * f.up; c.awake = 1; c.hx0 = f.hx0; c.hx1 = f.hx1; c.homeX = f.homeX; c.homeY = f.homeY; }
+    for (const s of [-1, 1]) { const c = spawnFoe(run, f.type, boxSolid(run.env, f.x + s * 6, f.y, f.hw * 0.65 + 1, f.hh * 0.65) ? f.x : f.x + s * 6, f.y, f.up, -1, 1); c.vx = s * 1.2; c.vy = -2 * f.up; c.awake = 1; c.hx0 = f.hx0; c.hx1 = f.hx1; c.homeX = f.homeX; c.homeY = f.homeY; }
   }
   const p = run.player;
   if (p.hp < p.maxHp && rnd(run) < (p.hp <= 2 ? 0.3 : 0.1)) run.drops.push({ x: f.x, y: f.y, vy: -2, kind: 0, t: 0 });
@@ -462,6 +473,7 @@ function eshot(run: Run, x: number, y: number, vx: number, vy: number, kind: num
 
 // ---- attacks (shared by enemies and boss mounts) ----
 export const WIND = [0, 40, 44, 40, 54, 48, 32, 22], RECO = [0, 60, 80, 90, 90, 100, 56, 64];
+const BELT_GAIN = 0.2; // px/frame of headway a walking enemy keeps against a belt
 export const BEAM_LIVE = 36, LUNGE_T = 24;
 export const RAIL_H = 100; // height of a hanging boss's rail above the arena floor (px, to the boss's centre)
 
@@ -571,7 +583,9 @@ function stepFoe(run: Run, f: Foe): void {
   if (!f.awake) { if (Math.abs(dxp) < 250 && Math.abs(dyp) < 150) { f.awake = 1; event(run, 'wake', f.x, f.y, f.type); } }
   else if (Math.abs(dxp) > 420 || Math.abs(dyp) > 260) f.awake = 0;
   const m = f.m[0];
-  const slow = f.chill > 0 ? 0.55 : 1;
+  // water does to an enemy what it does to the player: it moves slower in it, and sinks instead of falling
+  const wet = tileAt(env, Math.floor(f.x / 16), Math.floor(f.y / 16)) === T.WATER;
+  const slow = (f.chill > 0 ? 0.55 : 1) * (wet ? WATER_SLOW : 1);
   const busy = stepMount(run, f, m, 0, wantsAttack(run, f, ft, m), false, ft.tier);
   f.open = m.st !== 0 ? 1 : 0;
   const attacking = m.st === 1 || m.st === 2;
@@ -581,25 +595,41 @@ function stepFoe(run: Run, f: Foe): void {
     case MOVE.CRAWL: case MOVE.CEIL: {
       const up = f.up;
       const under = floorAt(env, f.x, f.y + up * (f.hh + 1), up);
-      if (!under) { f.vy += 0.3 * up; f.y += f.vy; f.ground = 0; if (floorAt(env, f.x, f.y + up * (f.hh + 1), up) && f.vy * up > 0) { f.y = up > 0 ? Math.floor((f.y + f.hh + 1) / 16) * 16 - f.hh : Math.ceil((f.y - f.hh - 1) / 16) * 16 + f.hh; f.vy = 0; } }
+      if (!under) { f.vy += 0.3 * up * (wet ? WATER_GRAV : 1); if (wet && f.vy * up > WATER_FALL) f.vy = WATER_FALL * up; f.y += f.vy; f.ground = 0; if (floorAt(env, f.x, f.y + up * (f.hh + 1), up) && f.vy * up > 0) { f.y = up > 0 ? Math.floor((f.y + f.hh + 1) / 16) * 16 - f.hh : Math.ceil((f.y - f.hh - 1) / 16) * 16 + f.hh; f.vy = 0; if (f.x < f.hx0 || f.x > f.hx1) setHome(env, f); } } // (fallen somewhere else: it lives there now)
       else { f.vy = 0; f.ground = 1; }
-      let v = lunging ? f.vx : attacking && ft.atk !== ATK.NONE ? 0 : f.face * ft.speed * slow;
+      const belt = f.ground ? beltAt(env, f.x, f.y + up * (f.hh + 1)) : 0;
+      const wall = (dir: number, nx: number) => solidAt(env, nx + dir * f.hw, f.y) || solidAt(env, nx + dir * f.hw, f.y + up * (f.hh - 2)) // a wall
+        || !floorAt(env, nx + dir * (f.hw - 1), f.y + up * (f.hh + 2), up) // an edge
+        || nx < f.hw || nx > env.w * 16 - f.hw; // a doorway
+      const out = (dir: number, nx: number) => (dir > 0 ? nx > f.hx1 : nx < f.hx0);
+      const perch = f.ground === 1 && [-1, 1].every(d => wall(d, f.x + d * 8) || out(d, f.x + d * 8)); // no room to pace: it stands and watches
+      if (perch && ft.def !== DEF.PLATE && !attacking && Math.abs(dxp) > 6) f.face = Math.sign(dxp);
+      let v = lunging ? f.vx : perch || (attacking && ft.atk !== ATK.NONE) ? 0 : f.face * ft.speed * slow;
       if (Math.abs(f.vx) > 0.05 && !lunging) { v += f.vx; f.vx *= 0.8; } // knocked back
+      // a belt carries it like it carries the player; walking against one it digs in and still gets ahead, slowly
+      else if (belt && belt !== f.face && v !== 0 && Math.abs(v) < BELT_V + BELT_GAIN) v = f.face * (BELT_V + BELT_GAIN);
+      v += belt * BELT_V;
       if (v !== 0 && f.ground) {
         const dir = Math.sign(v), nx = f.x + v;
-        const wall = solidAt(env, nx + dir * f.hw, f.y) || solidAt(env, nx + dir * f.hw, f.y + up * (f.hh - 2));
-        const edge = !floorAt(env, nx + dir * (f.hw - 1), f.y + up * (f.hh + 2), up);
-        const out = nx < f.hx0 || nx > f.hx1;
-        if (wall || edge || out) { if (lunging) { f.vx = 0; m.t = LUNGE_T; event(run, 'thud', f.x, f.y); } else if (dir === f.face) f.face = -f.face; }
-        else f.x = nx;
+        if (wall(dir, nx) || (dir === f.face && out(dir, nx))) {
+          if (lunging) { f.vx = 0; m.t = LUNGE_T; event(run, 'thud', f.x, f.y); }
+          else if (dir === f.face && !perch) f.face = -f.face;
+        } else f.x = nx;
       }
       if (!attacking && f.awake && ft.atk !== ATK.NONE && ft.atk !== ATK.LUNGE && ft.def === DEF.PLATE) { /* plated walkers keep their heading: get behind them */ }
       if (ft.atk === ATK.LUNGE && m.st === 3) f.vx *= 0.8;
       break;
     }
     case MOVE.HOP: {
+      // what holds it up: ground, a ledge no higher than its own floor (it drops through higher ones, or it would
+      // climb a shaft ledge by ledge and never come down), and a doorway in the floor
+      const floor = (x: number, y: number) => floorAt(env, x, y, y > f.homeY ? 1 : -1);
+      const lip = (x: number, y: number) => floor(x, y) && !solidAt(env, x, y - 16); // (the side of a wall is not a lip)
+      const held = (y: number) => y >= env.h * 16 || floor(f.x, y) || lip(f.x - f.hw + 1, y) || lip(f.x + f.hw - 1, y);
       if (f.ground) {
         f.vx = 0;
+        const belt = beltAt(env, f.x, f.y + f.hh + 1);
+        if (belt && !boxSolid(env, f.x + belt * BELT_V, f.y, f.hw, f.hh - 1)) f.x += belt * BELT_V;
         if (!attacking) f.mt -= slow;
         if (f.mt <= 0) {
           let dir = f.awake && Math.abs(dxp) < 220 ? Math.sign(dxp) : rnd(run) < 0.5 ? -1 : 1;
@@ -608,17 +638,28 @@ function stepFoe(run: Run, f: Foe): void {
           event(run, 'hop', f.x, f.y);
         } else f.ms = f.mt < 14 ? 1 : 0; // squash before the hop
       } else {
-        f.vy += 0.26 * (env.grav < 1 ? 0.7 : 1);
-        if (f.vy > 6) f.vy = 6;
+        f.vy += 0.26 * (env.grav < 1 ? 0.7 : 1) * (wet ? WATER_GRAV : 1);
+        const vmax = wet ? WATER_FALL : 6;
+        if (f.vy > vmax) f.vy = vmax;
         const nx = f.x + f.vx * slow;
-        if (boxSolid(env, nx, f.y, f.hw, f.hh - 1) || nx < f.hx0 - 30 || nx > f.hx1 + 30) f.vx = -f.vx * 0.4; else f.x = nx;
+        if (boxSolid(env, nx, f.y, f.hw, f.hh - 1) || (f.vx < 0 ? nx < f.hx0 - 30 : nx > f.hx1 + 30)) f.vx = -f.vx * 0.4; else f.x = nx;
         const ny = f.y + f.vy;
-        if (f.vy > 0 && (floorAt(env, f.x, ny + f.hh, 1) || floorAt(env, f.x - f.hw + 1, ny + f.hh, 1) || floorAt(env, f.x + f.hw - 1, ny + f.hh, 1)) && !floorAt(env, f.x, f.y + f.hh - 4, 1)) {
-          f.y = Math.floor((ny + f.hh) / 16) * 16 - f.hh; f.vy = 0; f.ground = 1; f.mt = 40 + rnd(run) * 50; event(run, 'thud', f.x, f.y + f.hh);
+        if (f.vy > 0 && held(ny + f.hh) && !floor(f.x, f.y + f.hh - 4)) {
+          f.y = Math.floor((ny + f.hh) / 16) * 16 - f.hh; f.vy = 0;
+          if (tileAt(env, Math.floor(f.x / 16), Math.floor((f.y + f.hh + 1) / 16)) === T.BOUNCE) {
+            // a springcap flings it up as it flings the player, back toward its own ground if it had strayed
+            f.vy = -BOUNCE_LO; event(run, 'bounce', f.x, f.y + f.hh);
+            const back = f.x < f.hx0 ? 1 : f.x > f.hx1 ? -1 : f.face || 1;
+            f.face = back; f.vx = back * 1.4;
+          } else { f.ground = 1; f.mt = 40 + rnd(run) * 50; event(run, 'thud', f.x, f.y + f.hh); }
         } else if (f.vy < 0 && boxSolid(env, f.x, ny, f.hw - 1, f.hh)) f.vy = 0;
-        else f.y = ny;
+        else {
+          f.y = ny;
+          // out of a pool: a kick at the surface, as a swimmer gets, so it can reach the bank
+          if (wet && f.vy < 0 && tileAt(env, Math.floor(f.x / 16), Math.floor(ny / 16)) !== T.WATER) f.vy = Math.min(f.vy, -4.2);
+        }
       }
-      if (f.ground && !floorAt(env, f.x, f.y + f.hh + 1, 1)) f.ground = 0;
+      if (f.ground && !held(f.y + f.hh + 1)) f.ground = 0;
       break;
     }
     case MOVE.FLOAT: {

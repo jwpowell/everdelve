@@ -141,18 +141,25 @@ function pickupSheet(): void {
   });
 }
 
-function room(): void {
-  const run: Run = newRun(world);
-  const renderer = new Renderer(canvas);
-  renderer.setRun(run); renderer.resize();
+/** The room asked for: by id, or by role or biome ("boss", "arena", "shrine", "final", "biome:umbra"). */
+function wanted(): number {
   const want = q.get('room');
   let id = want !== undefined ? +want : world.startRoom;
-  if (want && isNaN(+want)) { // by role or biome: "boss", "arena", "shrine", "final", "biome:umbra"
+  if (want && isNaN(+want)) {
     const [k, v] = want.split(':');
     const hit = k === 'biome' ? world.rooms.find(r => BIOMES[r.biome].key === v && r.role !== 'hub' && (!q.get('role') || r.role === q.get('role'))) : world.rooms.filter(r => r.role === k || r.feature === k)[+(v ?? 0)];
     id = hit ? hit.id : world.startRoom;
   }
+  return id;
+}
+
+function room(): void {
+  const run: Run = newRun(world);
+  const renderer = new Renderer(canvas);
+  renderer.setRun(run); renderer.resize();
+  const id = wanted();
   if (id !== world.startRoom) arriveAt(run, id);
+  if (q.get('x')) { run.player.x = +q.get('x')! * 16 + 8; run.player.y = +q.get('y')! * 16 - 10; } // stand on the floor tile x,y
   if (q.get('all')) for (const a of world.abilities) run.player.abil |= 1 << a;
   renderer.setRun(run);
   const bot = newFightBot();
@@ -179,7 +186,7 @@ function fps(n: number): Promise<void> {
   if (q.get('quality')) { renderer.quality = +q.get('quality')!; renderer.autoQuality = false; }
   if (q.get('auto') === '0') renderer.autoQuality = false;
   if (q.get('max')) { const [mw, mh] = q.get('max')!.split('x').map(Number); renderer.maxW = mw; renderer.maxH = mh; }
-  const rooms = world.rooms.filter(r => r.arena);
+  const rooms = q.get('room') ? [world.rooms[wanted()]] : world.rooms.filter(r => r.arena); // one room, or every fight in turn
   let ri = 0;
   arriveAt(run, rooms[0].id); renderer.setRun(run); renderer.resize();
   let bot = newFightBot();
