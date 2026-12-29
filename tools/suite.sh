@@ -34,7 +34,7 @@ step build node build.mjs
 side uicheck    node run.mjs tools/uicheck.ts
 side audiocheck node run.mjs tools/audiocheck.ts
 side audiopage  node run.mjs tools/audiopage.ts
-for s in P0 P3 P7 P11; do side "fullrun-$s" node run.mjs tools/fullrun.ts "$s"; done
+for s in P0 P3 P7 P11 EVERDELVE HOLLOW ANVIL; do side "fullrun-$s" node run.mjs tools/fullrun.ts "$s"; done
 wait
 
 # frame pacing of the real page, alone on the machine
@@ -56,6 +56,7 @@ step verify   node run.mjs tools/verify.ts 150 V
 step play    node run.mjs tools/play.ts 300
 step fight   node run.mjs tools/fight.ts 100 F
 step shock   node run.mjs tools/shock.ts 150 F
+step shock20 node run.mjs tools/shock.ts 150 F --slack=20
 step stress  node run.mjs tools/stress.ts --quick
 step foefeat node run.mjs tools/foefeat.ts 20
 

@@ -4,6 +4,7 @@ import { waveSize } from '../src/gen/populate';
 import { AB, T, SOLID_T } from '../src/core/consts';
 import { HH, TETHER_R } from '../src/sim/player';
 import { SWEEP } from '../src/sim/foes';
+import { wallHolds } from '../src/sim/combat';
 
 /**
  * A fight room must hold a fight: an arena both its waves in full, each enemy in open air inside the room and not on top of
@@ -34,19 +35,17 @@ export function fightRoom(w: WorldDef, r: RoomDef): string[] {
       for (let y = 3; y < r.h - 1; y++) for (let x = 1, n = 0; x < r.w - 1; x++) { n = at(x, y) === T.SOIL && open(x, y - 1) && open(x, y - 2) ? n + 1 : 0; best = Math.max(best, n); }
       if (best < 4) out.push('floor shock without a bed of soil to burrow into');
     } else if (sd.ability === AB.TETHER) {
-      // a ring: in open air, in sight of someone standing under it and near enough to hook from there
-      let n = 0;
+      // rings in open air, within reach of someone standing under them, and one a few steps from every part of the floor
+      const xs: number[] = [];
       for (let i = 0; i < r.anchors.length; i += 2) {
         const ax = r.anchors[i], x = Math.floor(ax / 16); let y = Math.floor((r.anchors[i + 1] + 1) / 16);
         if (!open(x, y)) continue;
         while (y < r.h - 1 && open(x, y)) y++;
-        if (y * 16 - HH - r.anchors[i + 1] < TETHER_R - 12) n++;
+        if (y * 16 - HH - r.anchors[i + 1] < TETHER_R - 12) xs.push(ax);
       }
-      if (n < 1) out.push('floor shock without a ring within reach of the floor');
+      for (let x = 3; x < r.w - 3; x++) if (!xs.some(ax => Math.abs(ax - x * 16 - 8) <= 128)) { out.push('floor shock with no ring near part of the floor'); break; }
     } else if (sd.ability === AB.WALLKICK || sd.ability === AB.CLAWS) {
-      // a wall: rough rock at the height a plain jump reaches (a locked side door gives no grip) at one end at least
-      const grip = [0, r.w - 1].some(x => { const c = x === 0 ? 1 : r.w - 2; let g = r.h - 1; while (g > 5 && !(SOLID_T[at(c, g)] && open(c, g - 1))) g--; return at(x, g - 4) === T.SOLID && at(x, g - 5) === T.SOLID && open(c, g - 4) && open(c, g - 5); });
-      if (!grip) out.push('floor shock without a wall to hold on to');
+      if (!wallHolds(r, -1) && !wallHolds(r, 1)) out.push('floor shock without a wall to hold on to');
     }
   }
   return out;
