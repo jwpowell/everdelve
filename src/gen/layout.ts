@@ -517,7 +517,8 @@ export class Layout {
           if (!pool.length) break;
           const P = rng.pick(pool);
           // where it hangs: beside its room, above or below it, or at the end of a short spur
-          const how = rng.wpick(['side', 'vertical', 'spur'], [5, P.gate ? 0 : 2.5, 2.5]);
+          // (the early cache is there to be seen before its ability is owned: it stays one door from the way through)
+          const how = rng.wpick(['side', 'vertical', 'spur'], [5, P.gate ? 0 : 2.5, early ? 0 : 3.5]);
           const s = how === 'vertical' ? (rng.chance(0.5) ? SIDE.U : SIDE.D) : rng.chance(0.5) ? SIDE.L : SIDE.R;
           const ns = this.neighborCells(P, s);
           if (!ns.length) continue;
@@ -606,7 +607,10 @@ export class Layout {
       const o = this.rooms[d.to], od = o.doors[d.toDoor];
       d.pos = d.cell * CELL_H + local; od.pos = od.cell * CELL_H + local;
     };
-    for (const r of this.rooms) {
+    // Fight rooms and the start choose their door heights first (floor level), so their floors come out flat from
+    // wall to wall; the rooms beside them fit their own insides to those doors.
+    const isFlat = (r: PRoom) => r.boss || r.feature === 'arena' || r.feature === 'start';
+    for (const r of [...this.rooms.filter(isFlat), ...this.rooms.filter(r => !isFlat(r))]) {
       // vertical doors first: columns
       for (const d of r.doors) {
         if (d.pos >= 0 || d.side < 2) continue;

@@ -59,7 +59,7 @@ export function lightRoom(r: RoomDef): void {
   };
   const n = r.doors.length;
   for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) if (r.doors[i].area === r.doors[j].area) along(r.doorCells[i], r.doorCells[j]);
+    for (let j = 0; j < n; j++) if (i !== j && r.doors[i].area === r.doors[j].area) along(r.doorCells[i], r.doorCells[j]); // (the way back can be a different one)
     if (g) { if (r.doors[i].area === 0) along(r.doorCells[i], near); else along(far, r.doorCells[i]); }
   }
   r.lights = L;

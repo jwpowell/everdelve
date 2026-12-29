@@ -53,6 +53,11 @@ export function pickGate(opt: GateOption, cls: string, full: number, required: n
   // owning Invert puts a grounding field over every obstacle that is not Invert's own
   const nf = (full & (1 << AB.INVERT)) !== 0 && !required.includes(AB.INVERT);
   if (f.fixed) return { fam: f.key, p: 0, variant: opt.variant, nf, hatch: hatch && f.hatchable };
+  // With four or more size-relevant abilities in hand, the only sizes that keep three of them out need all
+  // four chained almost perfectly: not comfortable (and it takes the route bot millions of states to find).
+  let nrel = 0;
+  for (const a of f.rel) if (full & (1 << a)) nrel++;
+  if (nrel >= 4) return null;
   let lo = f.pmin;
   let relAll = true;
   for (const r of required) {

@@ -257,7 +257,7 @@ export function styleFor(biome: number, role: string, rng: RNG): Style {
   ];
   const s = { ...base[biome] };
   if (s.ceiling === 'mixed') s.ceiling = rng.chance(0.5) ? 'hall' : 'tunnel';
-  if (role === 'boss' || role === 'arena' || role === 'final') { s.ceiling = 'hall'; s.rough = 0; s.platforms = 0; s.pits = 0; }
+  if (role === 'boss' || role === 'arena' || role === 'final') { s.ceiling = 'hall'; s.rough = 0; s.platforms = 0; s.pits = 0; s.sunk = 0; }
   if (role === 'start' || role === 'shrine' || role === 'cache') { s.rough *= 0.4; s.pits = 0; }
   return s;
 }

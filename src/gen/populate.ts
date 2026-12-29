@@ -65,7 +65,9 @@ function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false):
   while (cy > 0 && r.t[cy * r.w + x] === T.EMPTY) cy--;
   const room = gy - 1 - cy; // empty tiles above the floor
   const ceilSolid = SOLID_T[r.t[cy * r.w + x]] === 1 && r.t[cy * r.w + x] === T.SOLID;
-  // (arena fights must be winnable with any weapon, so nothing there sits out of reach on the ceiling)
+  // (arena fights must be winnable with any weapon, so nothing there sits out of reach on the ceiling,
+  //  and whatever stands on the ground stands on the arena's main floor, the level of its centre, not up on a step at its edge)
+  const onMain = !floorOnly || gy === Math.floor(r.spot.y / 16);
   switch (floorOnly && (ft.move === MOVE.CEIL || ft.move === MOVE.ANCHOR) ? MOVE.CRAWL : ft.move) {
     case MOVE.CEIL: {
       if (!ceilSolid || room < 4 || room > 12) return null;
@@ -75,7 +77,7 @@ function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false):
     case MOVE.ANCHOR: {
       if (ceilSolid && room >= 5 && room <= 10 && rng.chance(0.4)) { const y = (cy + 1) * 16 + ft.hh; if (free(r, px, y, ft.hw, ft.hh)) return { x: px, y, enemy: ft.id, up: -1, wave: 0 }; }
       const y = gy * 16 - ft.hh;
-      return levelGround(r, x) && free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
+      return onMain && levelGround(r, x) && free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
     }
     case MOVE.FLOAT: case MOVE.DART: {
       if (room < 5) return null;
@@ -85,7 +87,7 @@ function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false):
     }
     default: {
       const y = gy * 16 - ft.hh;
-      return levelGround(r, x) && free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
+      return onMain && levelGround(r, x) && free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
     }
   }
 }
