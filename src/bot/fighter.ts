@@ -5,7 +5,7 @@ import { Run, cloneRun, stepRun } from '../sim/run';
 import { IN, AB, T, SOLID_T } from '../core/consts';
 import { slotBit, HW, HH, tileAt, clonePlayer } from '../sim/player';
 import { search } from './search';
-import { Foe, HZ, refugeDist } from '../sim/combat';
+import { Foe, HZ, refugeDist, wallHolds } from '../sim/combat';
 import { SF } from '../sim/arms';
 import { ARMOR, DEF, ATK, TRIG, MOVE } from '../sim/foes';
 
@@ -73,7 +73,7 @@ function policyInput(run: Run, pol: Policy, k: number, tgt: Foe | null, fire: bo
 /** Where to stand to get off the floor with this ability: under a ring, on (or beside) a bed of soil, at either wall. Nearest first. */
 function refuges(run: Run, ability: number): number[] {
   const p = run.player, env = run.env, xs: number[] = [];
-  if (ability === AB.WALLKICK || ability === AB.CLAWS) xs.push(16 + HW + 1, env.w * 16 - 16 - HW - 1);
+  if (ability === AB.WALLKICK || ability === AB.CLAWS) { for (const sd of [-1, 1]) if (wallHolds(env, sd) || !wallHolds(env, -sd)) xs.push(sd < 0 ? 16 + HW + 1 : env.w * 16 - 16 - HW - 1); }
   else if (ability === AB.TETHER) for (let i = 0; i < env.anchors.length; i += 2) xs.push(env.anchors[i] - 12, env.anchors[i] + 12);
   else if (ability === AB.BURROW) {
     for (let x = 1; x < env.w - 1; x++) for (let y = 1; y < env.h; y++) if (env.t[y * env.w + x] === T.SOIL && !SOLID_T[env.t[(y - 1) * env.w + x]]) { xs.push(x * 16 + 8); break; }
@@ -157,11 +157,11 @@ function gunReach(gun: Run['gun']): number {
   return gun.life * gun.speed;
 }
 
-export interface FightBot { pol: Policy; k: number; frames: number; decide: number; last: string; stall: number; dealt: number; path: number[] | null; pi: number; replan: number; skip: number; walkIn: boolean; }
-export function newFightBot(): FightBot { return { pol: P0, k: 0, frames: 0, decide: 0, last: '', stall: 0, dealt: 0, path: null, pi: 0, replan: 0, skip: -1, walkIn: false }; }
+export interface FightBot { pol: Policy; k: number; frames: number; decide: number; last: string; stall: number; dealt: number; path: number[] | null; pi: number; replan: number; skip: number; walkIn: boolean; dry: number; /* frames since a shot last landed */ }
+export function newFightBot(): FightBot { return { pol: P0, k: 0, frames: 0, decide: 0, last: '', stall: 0, dealt: 0, path: null, pi: 0, replan: 0, skip: -1, walkIn: false, dry: 0 }; }
 
 /** Score a look-ahead: staying unhurt matters most, then hurting them, then standing somewhere sensible. */
-function score(run: Run, g: Run, hp0: number, dealt0: number, armor0: number, bold: number): number {
+function score(run: Run, g: Run, hp0: number, dealt0: number, armor0: number, bold: number, dry: number): number {
   const p = g.player;
   // a hit costs more the fewer are left; the longer nothing has been achieved, the more a chance is worth taking
   const hurtCost = hp0 >= 4 ? 700 : hp0 >= 3 ? 1000 : 2200;
@@ -169,7 +169,12 @@ function score(run: Run, g: Run, hp0: number, dealt0: number, armor0: number, bo
   s += 450 * (g.stats.kills - run.stats.kills); // finishing something off always beats leaving it
   // a plan that lands a hit ends the stall: judge where it leaves us as calmly as the bot will once it has
   // (or, with two enemies far apart, it would rather not kill the near one than be a long way from the other)
-  if (g.stats.dealt > dealt0 + 0.5) bold = 1;
+  if (g.stats.dealt > dealt0 + 0.5) {
+    bold = 1;
+    // and the longer nothing has landed, the more landing something counts, up to nearly what being hit costs: standing
+    // comfortably and firing at nothing must lose, sooner or later, to any unhurt plan that does land
+    s += Math.min(600, Math.max(0, dry - 300) * 0.5);
+  }
   if (g.roomId !== run.roomId) s -= 8000; // the fight is here
   if (g.fight.state === 1) s -= Math.abs(p.x - (g.fight.x0 + g.fight.x1) / 2) * 1.5 + Math.max(0, g.fight.floorY - 30 - p.y) * 1.5; // walk in (and down) and let the doors close
   // (the sooner the better: were it all the same when, a plan that starts with a pause would be put off again at every decision, for ever)
@@ -179,6 +184,7 @@ function score(run: Run, g: Run, hp0: number, dealt0: number, armor0: number, bo
   for (const f of g.foes) if (f.boss >= 0 && f.armor) armor++;
   if (armor < armor0) s += 5000;
   else if (armor > armor0) s += 450; // it has armoured itself again: a phase is over, which is worth having to go and break that
+  const s0 = s;
   if (tgt) {
     const dx = Math.abs(tgt.x - p.x), dy = tgt.y - p.y;
     const gun = g.gun;
@@ -208,6 +214,9 @@ function score(run: Run, g: Run, hp0: number, dealt0: number, armor0: number, bo
     }
     const pad = short ? 11 : 22;
     for (const f of g.foes) if (f.hp > 0 && Math.abs(f.x - p.x) < f.hw + pad && Math.abs(f.y - p.y) < f.hh + pad + 4 && !(f.boss >= 0 && f.armor)) s -= 60;
+    // where a kill leaves us is measured from the next enemy, and that walk is ahead of us whatever we do now: it may
+    // tell two kills apart, but not make a kill look worse than leaving this one alive
+    if (g.stats.kills > run.stats.kills) s = Math.max(s, s0 - 200);
   }
   if (p.burrow && !g.hz.some(h => h.k === HZ.FLOOR)) s -= 40; // down there nothing can be shot: come up when it is over
   for (const e of g.es) { const d = Math.abs(e.x - p.x) + Math.abs(e.y - p.y); if (d < 40) s -= (40 - d) * 2; }
@@ -261,7 +270,7 @@ export function fightInput(run: Run, bot: FightBot, horizon = 60): number {
     if (bot.path && bot.pi < bot.path.length) { bot.frames++; bot.last = 'walk in'; return bot.path[bot.pi++]; }
     bot.path = null;
   } else if (bot.walkIn) { bot.path = null; bot.walkIn = false; bot.replan = 0; }
-  if (run.stats.dealt > bot.dealt + 0.5 || !tgt) { bot.dealt = run.stats.dealt; bot.stall = 0; bot.skip = -1; } else bot.stall++;
+  if (run.stats.dealt > bot.dealt + 0.5 || !tgt) { bot.dealt = run.stats.dealt; bot.stall = 0; bot.dry = 0; bot.skip = -1; } else { bot.stall++; bot.dry++; }
   if (tgt && bot.skip === tgt.id) { const other = target(run, bot.skip); if (other) tgt = other; }
   // a planned walk in progress
   if (bot.path) {
@@ -285,7 +294,7 @@ export function fightInput(run: Run, bot: FightBot, horizon = 60): number {
     for (const c of cands) {
       const g = cloneRun(run);
       for (let k = 0; k < horizon && !g.over; k++) stepRun(g, policyInput(g, c, k, target(g), true));
-      let s = score(run, g, hp0, dealt0, armor0, bold);
+      let s = score(run, g, hp0, dealt0, armor0, bold, bot.dry);
       if (c.name === bot.pol.name && c.dir === bot.pol.dir && c.goX === bot.pol.goX) s += 6; // a little loyalty to the current plan
       if (s > bs) { bs = s; best = c; }
     }
@@ -293,7 +302,7 @@ export function fightInput(run: Run, bot: FightBot, horizon = 60): number {
     if (bot.pol !== P0 && bot.k > 0 && bot.k < 60 + bot.pol.preN) {
       const g = cloneRun(run);
       for (let k = 0; k < horizon && !g.over; k++) stepRun(g, policyInput(g, bot.pol, bot.k + k, target(g), true));
-      const s = score(run, g, hp0, dealt0, armor0, bold) + 10;
+      const s = score(run, g, hp0, dealt0, armor0, bold, bot.dry) + 10;
       if (s >= bs) { bot.decide = 5; bot.frames++; return policyInput(run, bot.pol, bot.k++, tgt, true); }
     }
     bot.pol = best; bot.k = 0; bot.decide = 5; bot.last = best.name;
