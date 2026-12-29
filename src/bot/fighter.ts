@@ -161,7 +161,8 @@ function score(run: Run, g: Run, hp0: number, dealt0: number, armor0: number, bo
     // stand where the weapon reaches (measured from the target's edge), no closer than needed
     const short = reach < 60;
     const far = tgt.hw + Math.max(24, Math.min(170, reach * 0.8)), nearD = tgt.hw + (short ? 12 : Math.min(far - tgt.hw - 10, 56));
-    if (dx > far) s -= Math.min(260, (dx - far) * 0.7) * bold; else if (dx < nearD) s -= (nearD - dx) * 1.2;
+    // (beyond the cap the pull is gentler but never flat: a target across a wide room must still draw us)
+    if (dx > far) s -= (Math.min(260, (dx - far) * 0.7) + Math.max(0, dx - far - 371) * 0.25) * bold; else if (dx < nearD) s -= (nearD - dx) * 1.2;
     if (short) s -= Math.max(0, Math.abs(dy) - tgt.hh - 6) * 0.5;
     s -= Math.min(300, Math.max(0, Math.abs(dy) - 100) * 1.2); // do not drift off above or below the fight
     if (Math.abs(dy) < 56) s -= Math.max(0, Math.abs(dy) - tgt.hh - 2) * 1.6 * (bold - 1); // when nothing is landing, try getting level with it
