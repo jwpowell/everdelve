@@ -46,7 +46,8 @@ export interface Settings {
 }
 export function defaultSettings(): Settings {
   return {
-    master: 0.8, sfx: 0.8, music: 0.6, shake: true, flashes: true, clock: false, perf: false, fullscreen: false, allUnlocked: false,
+    master: 1, sfx: 0.8, music: 0.8, // the balance the mix was measured at (src/audio)
+    shake: true, flashes: true, clock: false, perf: false, fullscreen: false, allUnlocked: false,
     keys: JSON.parse(JSON.stringify(DEFAULT_KEYS)), pad: JSON.parse(JSON.stringify(DEFAULT_PAD)),
   };
 }
