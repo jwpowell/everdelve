@@ -116,7 +116,7 @@ export class SeedScreen implements Screen {
   update(nav: Nav): void {
     if (nav.back) { this.game.audio.ui('back'); this.game.pop(); return; }
     if (nav.ok) {
-      const g = this.game, go = () => g.newRun(this.text || undefined, this.text !== '');
+      const g = this.game, go = () => g.newRun(this.text || undefined);
       g.audio.ui('select');
       if (loadSave()) g.push(new ConfirmScreen(g, 'Start a new run?', 'The run you left will be lost.', 'Start anew', go)); else go();
     }
@@ -469,7 +469,7 @@ export class SummaryScreen implements Screen {
     const g = game, seed = run.world.seed;
     this.menu = menuFor(g, [
       { label: 'New run', act: () => g.newRun() },
-      { label: 'This world again', act: () => g.newRun(seed, true), hint: 'The same seed is the same world.' },
+      { label: 'This world again', act: () => g.newRun(seed), hint: 'The same seed is the same world.' },
       { label: 'Copy the seed', act: () => { copyText(seed); this.said = 'Copied ' + seed; }, hint: () => this.said },
       { label: 'Title', act: () => g.toTitle() },
     ]);

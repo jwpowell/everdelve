@@ -115,14 +115,10 @@ export class Game {
   openMap(route: boolean): void { if (!this.run) return; this.clearStack(); this.push(new MapScreen(this, route)); this.audio.ui('pause'); }
 
   // ------------------------------------------------------------ runs
-  /** Start a run. With no seed a new world is drawn from the player's pool; a given seed is played exactly as written. */
-  newRun(seed?: string, exact = false): void {
-    let s: string;
-    if (seed && seed.trim() && exact) s = seed;
-    else {
-      const body = seed && seed.trim() ? seed : randomSeedString((Date.now() ^ (Math.random() * 0x7fffffff)) >>> 0);
-      s = seedFor(body, this.settings.allUnlocked ? FULL_POOL : profilePool(this.profile));
-    }
+  /** Start a run. A given seed is played exactly as written; with none, a new world is drawn from the player's pool. */
+  newRun(seed?: string): void {
+    const s = seed && seed.trim() ? seed
+      : seedFor(randomSeedString((Date.now() ^ (Math.random() * 0x7fffffff)) >>> 0), this.settings.allUnlocked ? FULL_POOL : profilePool(this.profile));
     this.begin(newRun(generateWorld(s)));
     this.saveNow();
   }
@@ -180,6 +176,16 @@ export class Game {
     return this.banked;
   }
 
+  // ------------------------------------------------------------ sound
+  /** Plug in the sound engine (any time, before or after start): it is brought up to date at once. */
+  setAudio(engine: AudioPort): void {
+    this.audio = engine;
+    const s = this.settings;
+    engine.setVolumes(s.master, s.sfx, s.music);
+    if (this.unlocked) engine.unlock();
+    this.scene = ''; this.sceneChanged();
+  }
+
   // ------------------------------------------------------------ settings
   applySettings(): void {
     const s = this.settings;
@@ -234,7 +240,7 @@ export class Game {
   // ------------------------------------------------------------ the loop
   start(): void {
     const m = /[#&]seed=([A-Za-z0-9-]+)/.exec(location.hash);
-    if (m) this.newRun(m[1], true); else this.toTitle();
+    if (m) this.newRun(m[1]); else this.toTitle();
     this.renderer.resize();
     this.applySettings();
     this.last = performance.now();
@@ -355,14 +361,14 @@ export class Game {
   // ------------------------------------------------------------ for tests and screenshots
   debug = {
     /** Start a run on exactly this seed. */
-    start: (seed: string) => { this.newRun(seed, true); },
+    start: (seed: string) => { this.newRun(seed); },
     /** Jump to a screen by name. */
     goto: (name: string) => {
       const run = this.run;
-      const needRun = () => { if (!this.run) this.newRun('EVERDELVE', true); return this.run!; };
+      const needRun = () => { if (!this.run) this.newRun('EVERDELVE'); return this.run!; };
       switch (name) {
         case 'title': this.toTitle(); break;
-        case 'play': if (this.run) this.resume(); else this.newRun('EVERDELVE', true); break;
+        case 'play': if (this.run) this.resume(); else this.newRun('EVERDELVE'); break;
         case 'pause': needRun(); this.clearStack(); this.push(new PauseScreen(this)); break;
         case 'map': needRun(); this.clearStack(); this.push(new MapScreen(this, false)); break;
         case 'route': needRun(); this.clearStack(); this.push(new MapScreen(this, true)); break;

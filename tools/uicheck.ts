@@ -3,6 +3,8 @@
 //   node run.mjs tools/uicheck.ts [w] [h]
 import type { Page } from 'puppeteer-core';
 import { launch, openGame, sleep } from './shot';
+import { resolve } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { parseSeed, poolEq, STARTER_POOL, FULL_POOL } from '../src/core/pool';
 
 const w = +(process.argv[2] ?? 1280), h = +(process.argv[3] ?? 720);
@@ -52,7 +54,7 @@ const FINGERPRINT = `(() => { const w = window.everdelve.run.world; return JSON.
   w.rooms.map(r => [r.id, r.cx, r.cy, r.cw, r.ch, r.biome, r.role, r.feature, r.boss, r.doors.map(d => [d.side, d.pos, d.to, d.kind]), r.pickups.map(p => [p.kind, p.id, p.x, p.y]), r.gate ? [r.gate.id, r.gate.spec.fam, r.gate.req] : 0]),
   w.route.map(s => [s.kind, s.room, s.ability, s.gate])]); })()`;
 
-const { browser } = await launch(w, h, { profile: `uicheck-${process.pid}` });
+const { browser, profile } = await launch(w, h, { profile: `uicheck-${process.pid}` });
 const errors: string[] = [];
 try {
   page = await openGame(browser, w, h, '', errors);
@@ -84,6 +86,25 @@ try {
   check(Math.abs(s1.x - s0.x) > 8, 'holding right moves the player', `x ${s0.x} -> ${s1.x}`);
   const hud = await ev<{ avg: number; max: number; n: number }>('window.everdelve.debug.uiCost()');
   check(hud.n > 20 && hud.avg < 4, 'the HUD is drawn every frame and is cheap', `issuing the drawing: avg ${hud.avg.toFixed(3)} ms, worst ${hud.max.toFixed(3)} ms over ${hud.n} frames`, true);
+
+  console.log('sound port');
+  await ev(`(() => {
+    const g = window.everdelve; window.__silent = g.audio;
+    const c = window.__snd = { unlock: 0, vol: null, scenes: [], events: 0, ticks: 0, ui: [], f0: g.run.frame, r0: g.frames, pos: null };
+    g.setAudio({ unlock() { c.unlock++; }, setVolumes(a, b, m) { c.vol = [a, b, m]; }, setScene(s) { c.scenes.push(s); }, events(e, x, y) { c.events++; c.pos = [x, y]; }, ui(k) { c.ui.push(k); }, tick() { c.ticks++; }, suspend() {}, resume() {} });
+  })()`);
+  await sleep(600);
+  const snd = await ev<{ unlock: number; vol: number[]; scene: { mode: string; biome: string; fight: number; lowHealth: boolean; seed: number }; events: number; sim: number; ticks: number; frames: number; pos: number[]; px: number; set: number[] }>(`(() => {
+    const g = window.everdelve, c = window.__snd, s = g.settings;
+    return { unlock: c.unlock, vol: c.vol, scene: c.scenes[0], events: c.events, sim: g.run.frame - c.f0, ticks: c.ticks, frames: g.frames - c.r0, pos: c.pos, px: g.run.player.x, set: [s.master, s.sfx, s.music] };
+  })()`);
+  check(snd.unlock === 1 && eq(snd.vol, snd.set), 'an engine plugged in late is unlocked and given the volumes at once', JSON.stringify([snd.unlock, snd.vol]));
+  check(snd.scene?.mode === 'play' && typeof snd.scene.biome === 'string' && snd.scene.fight === 0 && snd.scene.lowHealth === false && snd.scene.seed > 0, 'and the scene as it stands', JSON.stringify(snd.scene));
+  check(snd.sim > 20 && Math.abs(snd.events - snd.sim) <= 1 && Math.abs(snd.pos[0] - snd.px) < 8, 'it hears the events of every simulated frame, with where the player is', `${snd.events} calls in ${snd.sim} frames`);
+  check(Math.abs(snd.ticks - snd.frames) <= 1, 'and gets one tick per drawn frame', `${snd.ticks} ticks in ${snd.frames} frames`);
+  await ev(`window.everdelve.debug.setHp(2)`); await sleep(120);
+  check(await ev<boolean>(`window.__snd.scenes.at(-1).lowHealth === true`), 'low health changes the scene');
+  await ev(`(() => { const g = window.everdelve; g.debug.setHp(6); g.setAudio(window.__silent); })()`);
 
   console.log('pause');
   await key('Escape');
@@ -152,6 +173,28 @@ try {
   check(note.hp === 4 && Array.isArray(note.abilities) && (note.abilities as unknown[]).length === 2 && note.weapon === 'Clod' && eq(note.mods, ['Awl', 'Anvil']), 'with health, abilities, weapon and modifiers', JSON.stringify([note.hp, note.abilities, note.weapon, note.mods]));
   await key('KeyN'); await until('note'); await page.keyboard.type('thrown away'); await page.keyboard.press('Escape'); await sleep(150);
   check(((await stored<unknown[]>('notes')) ?? []).length === 1 && await screen() === 'play', 'Esc throws a note away');
+
+  console.log('exporting notes');
+  // downloads go to a folder of our own, never the user's
+  const dl = resolve('.cache', `downloads-${process.pid}`);
+  mkdirSync(dl, { recursive: true });
+  const cdp = await page.createCDPSession();
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dl });
+  await key('Escape'); await until('pause');
+  check(await choose('Playtest notes') && await until('notes'), 'the notes open from the pause menu');
+  await choose('Save as a text file'); await sleep(300);
+  await choose('Save as JSON'); await sleep(300);
+  await choose('Copy them all'); await sleep(100);
+  const files = readdirSync(dl).filter(f => !f.endsWith('.crdownload')).sort();
+  const txt = files.find(f => f.endsWith('.txt')), jsn = files.find(f => f.endsWith('.json'));
+  const txtBody = txt ? readFileSync(resolve(dl, txt), 'utf8') : '', jsnBody = jsn ? readFileSync(resolve(dl, jsn), 'utf8') : '[]';
+  check(txt && txtBody.includes('seed ' + seed) && txtBody.includes('gap here is unreadable, m n g x') && txtBody.includes('weapon Clod + Awl, Anvil'), 'the text file holds the note with its seed and loadout', files.join(', '));
+  let parsed: Record<string, unknown>[] = [];
+  try { parsed = JSON.parse(jsnBody); } catch { /* reported below */ }
+  check(jsn && parsed.length === 1 && parsed[0].seed === seed && parsed[0].text === 'gap here is unreadable, m n g x', 'the JSON file holds the same', files.join(', '));
+  rmSync(dl, { recursive: true, force: true });
+  await key('Escape'); check(await until('pause'), 'Esc returns from the notes to the pause menu');
+  await key('Escape'); await until('play');
 
   console.log('map and route');
   await key('KeyM'); check(await until('map'), 'M opens the map');
@@ -342,6 +385,7 @@ try {
   console.log('  FAIL  the check itself broke: ' + (e instanceof Error ? e.stack : String(e)));
 } finally {
   await browser.close();
+  rmSync(profile, { recursive: true, force: true });
 }
 console.log(`\n${passed} passed, ${failed} failed`);
 if (errors.length) console.log('PAGE ERRORS:\n' + errors.join('\n'));
