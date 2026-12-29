@@ -99,6 +99,9 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   - Never stuck: `strands` in `tools/lobegraph.ts` (start reachable from everywhere with nothing; everything reachable from the start
     in order, holding what each obstacle was proven with) + `verify.ts`, which walks back out of every cell of an obstacle that a player
     short of an ability can stand in, and of every seam with no ability at all.
+  - The walk from the end of a lobe to the next threshold (at most 60 s, measured by `checkAndRoute`) is estimated while the map is laid
+    out (`walkBack`, limit `FAR`), and the next lobe hangs off a room within it. That was the reason for most discarded worlds
+    (0.86 a world without it, 0.15 with it).
   - Backstop: `checkLessons` in worldgen searches the finished graph and discards a world with a way round (0 in 10,000; with the
     shutter rule taken out it catches every one). `verify.ts` and `lobes.ts` check the same with their own search (`tools/lobegraph.ts`).
   - Not guaranteed, only measured: a teaser within a door of the route before the ability is owned (99.1%; first ability 97%).

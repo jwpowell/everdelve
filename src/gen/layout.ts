@@ -23,6 +23,9 @@ export interface Plan {
   style: string; nShutters: number; startRoom: number; finalRoom: number;
 }
 
+/** The next lobe hangs off a room no farther than this from the end of the last one (room widths, see Layout.walkBack). */
+const FAR = 22;
+
 interface Cell { x: number; y: number; }
 interface PlanG { spec: GateSpec; cw: number; ch: number; gcls: string; }
 
@@ -101,6 +104,7 @@ export class Layout {
   entries: PRoom[] = [];
   bossZones: Set<number>;
   finalRoom = -1;
+  back: number[] = []; // by room: the walk to it from the end of the lobe before (see walkBack)
   combined: boolean[] = []; // by lobe: its ring holds a combined test
   shape: string; spread: string; halls: number; links: number;
 
@@ -291,9 +295,30 @@ export class Layout {
     return this.rng.chance(0.5) ? hub : prev;
   }
 
+  /**
+   * How long is the walk back to each room from where lobe k's loop closes? In room widths (a storey counts 0.8, an
+   * obstacle half a room more), by the doors there are so far: every loop is closed and open by then, and nothing
+   * stands in the way that is not already passed. One is about 2.7 s, close enough (r = 0.96) to place the next
+   * lobe within the 60 s walk that `checkAndRoute` measures exactly; without this most discarded worlds failed there.
+   */
+  walkBack(k: number): number[] {
+    const cost = (r: PRoom) => r.cw + r.ch * 0.8 + (r.gate ? 0.5 : 0);
+    const dist: number[] = this.rooms.map(() => Infinity), done: boolean[] = [];
+    if (!this.entries[k]) return dist.fill(0);
+    dist[this.entries[k].id] = cost(this.entries[k]);
+    for (;;) {
+      let u = -1;
+      for (let i = 0; i < dist.length; i++) if (!done[i] && dist[i] < Infinity && (u < 0 || dist[i] < dist[u])) u = i;
+      if (u < 0) return dist;
+      done[u] = true;
+      for (const d of this.rooms[u].doors) dist[d.to] = Math.min(dist[d.to], dist[u] + cost(this.rooms[d.to]));
+    }
+  }
+
   // ---------------- ability lobes ----------------
   buildLobe(k: number): void {
     this.whys.clear();
+    this.back = this.walkBack(k - 1);
     for (let tries = 0; tries < 500; tries++) {
       const snap = this.snapshot();
       try { if (this.tryLobe(k, tries)) return; this.why('space'); } catch (e) { if (!(e instanceof GenFail)) throw e; this.why(e.message); }
@@ -307,6 +332,7 @@ export class Layout {
     const A = this.ab[k - 1];
     const heldPre = this.heldAt(k, false), heldPost = this.heldAt(k, true);
     const P = rng.pick(this.parentsFor(k, tries));
+    if (this.back[P.id] > FAR) return false;
     // (a crowded map stops being choosy about where the next lobe hangs and what shape it has)
     const s = rng.pick(sidePool(tries > 160 ? 'any' : this.spread));
     if (s >= 2 && P.gate) return false;
@@ -476,6 +502,7 @@ export class Layout {
 
   // ---------------- final gauntlet ----------------
   buildFinal(): void {
+    this.back = this.walkBack(5);
     for (let tries = 0; tries < 500; tries++) {
       const snap = this.snapshot();
       try { if (this.tryFinal(tries)) return; } catch (e) { if (!(e instanceof GenFail)) throw e; }
@@ -490,6 +517,7 @@ export class Layout {
     const cand = tries > 250 ? this.rooms.filter(r => !r.boss && r.role !== 'shrine' && r.role !== 'cache' && r.role !== 'threshold')
       : rng.chance(this.mode === 'hub' ? 0.5 : 0.8) ? this.pre[5] : this.pre[0];
     const P = rng.pick(cand);
+    if (this.back[P.id] > FAR) return false;
     const s = rng.pick([SIDE.L, SIDE.R]);
     const ns = this.neighborCells(P, s);
     if (!ns.length) return false;
