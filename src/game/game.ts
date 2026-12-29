@@ -66,6 +66,7 @@ export class Game {
     this.settings = loadSettings();
     this.profile = loadProfile();
     this.input = new Input(this.settings.keys, this.settings.pad);
+    this.input.onGesture = () => this.audio.unlock();
     this.input.attach(window);
     this.hud.flashes = this.settings.flashes; this.hud.clock = this.settings.clock;
     window.addEventListener('resize', () => this.renderer.resize());
@@ -273,8 +274,9 @@ export class Game {
     const inp = this.input;
     if (inp.anyPress) {
       inp.anyPress = false;
-      // (asked on every press, not only the first: a browser does not count Esc or a pad button as the gesture
-      // that lets sound start, and the engine then stays asleep until it is asked again after a press that does)
+      // (keys, mouse and touch have already asked from inside their own event, see input.onGesture; this is for
+      // a gamepad, which has no DOM event. Asked on every press, not only the first: a browser does not count Esc
+      // or a pad button as the gesture that lets sound start, so the engine may still be asleep)
       this.audio.unlock();
       if (!this.unlocked) { this.unlocked = true; this.applySettings(); if (this.settings.fullscreen) this.setFullscreen(true); }
     }

@@ -139,6 +139,22 @@ try {
   check((await t.status()).scene === 'dead', 'dying: scene play > dead');
   await t.page.close();
 
+  // some browsers only allow sound to start from inside the event itself, not from the game loop afterwards
+  for (const [what, type, act] of [
+    ['a key press', 'keydown', async (u: Tab) => { await u.key('ArrowDown'); }],
+    ['a mouse click', 'mousedown', async (u: Tab) => { await u.page.mouse.click(640, 360); await sleep(300); }],
+  ] as [string, string, (u: Tab) => Promise<void>][]) {
+    console.log(`inside the event of ${what}`);
+    const u = await open();
+    // added after the game's own listeners, so it runs after them and before any later frame
+    await u.ev(`window.addEventListener('${type}', () => { window.__during = window.__ctx.length; }, { once: true })`);
+    await act(u);
+    const during = await u.ev<number>('window.__during');
+    check(during === 1, 'the AudioContext is made before the event is over', String(during));
+    check((await u.status()).context === 'running', 'and it runs', (await u.status()).context);
+    await u.page.close();
+  }
+
   // a first press the browser does not count as a gesture must not leave the game silent for good
   for (const [what, first] of [
     ['Esc', async (u: Tab) => { await u.key('Escape'); }],
