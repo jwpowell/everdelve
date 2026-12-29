@@ -9,19 +9,36 @@ import { randomSeedString } from '../core/rng';
 import { ABILITIES } from '../core/consts';
 import { FULL_POOL, seedFor } from '../core/pool';
 import { BIOMES } from '../gen/biomes';
+import type { WorldDef } from '../gen/types';
 import { UI, COL } from '../ui/ui';
 import { Hud } from '../ui/hud';
 import type { Screen } from '../ui/screen';
 import { TitleScreen, PauseScreen, SummaryScreen, AbilityScreen, SettingsScreen, BindScreen, CollectionScreen, SeedScreen, NotesScreen, NoteEntryScreen } from '../ui/screens';
 import { MapScreen } from '../ui/mapview';
 import { AudioPort, AudioScene, SilentAudio } from './audioport';
-import { Settings, loadSettings, saveSettings, loadSave, writeSave, clearSave } from './store';
+import { Settings, loadSettings, saveSettings, loadSave, writeSave, clearSave, setAside } from './store';
 import { Profile, loadProfile, profilePool, creditRun, Credit } from './meta';
 import { makeNote, addNote, clockText, abilitiesHeld } from './notes';
 import { WEAPONS, MODS } from '../sim/arms';
 import { setLoadout, enterRoom, hurtPlayer } from '../sim/run';
 
 const STEP = 1000 / 60;
+
+/** A short mark of a world's shape, kept in the save so a run is never loaded into a different world. */
+const marks = new WeakMap<WorldDef, string>();
+function worldMark(w: WorldDef): string {
+  let m = marks.get(w);
+  if (m === undefined) {
+    let h = 2166136261 >>> 0;
+    const eat = (n: number) => { h ^= n & 0xffff; h = Math.imul(h, 16777619) >>> 0; };
+    for (const r of w.rooms) { eat(r.cx); eat(r.cy); eat(r.w); eat(r.h); eat(r.biome); eat(r.doors.length); eat(r.pickups.length); for (const d of r.doors) { eat(d.side); eat(d.pos); eat(d.to); } }
+    for (const a of w.abilities) eat(a);
+    eat(w.gates.length); eat(w.startRoom); eat(w.finalRoom);
+    m = w.rooms.length + '.' + h.toString(36);
+    marks.set(w, m);
+  }
+  return m;
+}
 
 export class Game {
   input: Input;
@@ -112,8 +129,19 @@ export class Game {
   continueRun(): boolean {
     const save = loadSave();
     if (!save) return false;
-    try { this.begin(loadRun(generateWorld(save.seed), save)); return true; }
-    catch (e) { console.error(e); clearSave(); this.toTitle('The saved run could not be read, and has been put aside.'); return false; }
+    try {
+      const world = generateWorld(save.seed);
+      // a save only fits the world it was made in; a newer build of the game may make a different world from the same seed
+      const made = (save.extra as { world?: string } | undefined)?.world;
+      if (made !== undefined && made !== worldMark(world)) throw new Error('the saved run belongs to a world this build no longer makes');
+      this.begin(loadRun(world, save));
+      return true;
+    } catch (e) {
+      console.warn('Everdelve: could not continue the saved run:', e);
+      setAside(save); clearSave();
+      this.toTitle('The saved run does not fit this version of the game, and has been put aside.');
+      return false;
+    }
   }
   private begin(run: Run): void {
     this.clearStack();
@@ -124,7 +152,13 @@ export class Game {
     this.last = performance.now(); this.acc = 0;
     this.sceneChanged();
   }
-  saveNow(): void { if (this.run && !this.run.over && !this.ended && !this.banked) writeSave(saveRun(this.run)); }
+  saveNow(): void {
+    const run = this.run;
+    if (!run || run.over || this.ended || this.banked) return;
+    const s = saveRun(run);
+    s.extra = { world: worldMark(run.world) };
+    writeSave(s);
+  }
   saveAndQuit(): void { this.saveNow(); this.toTitle('The run is saved.'); }
   /** The run is over, one way or another: bank it, drop the save, show what happened. */
   finishRun(kind: 'dead' | 'won' | 'abandon'): void {
@@ -242,7 +276,8 @@ export class Game {
     if (!run) { this.toTitle(); return; }
     if (run.over) {
       // let the moment land, then the summary
-      this.bank(run.over === 2 ? 'won' : 'dead');
+      // (the simulation does nothing once a run is over, but the renderer and the sound still get their steps, so what they started can play out)
+      this.tick(0);
       if (++this.endT > (run.over === 2 ? 70 : 85)) this.finishRun(run.over === 2 ? 'won' : 'dead');
       inp.clearPressed();
       return;
@@ -264,7 +299,7 @@ export class Game {
       const boss = run.foes.some(f => f.boss >= 0 && f.hp > 0 && !f.sealed);
       const near = run.fight.state === 1 || run.fight.state === 2 || run.foes.some(f => f.awake && f.hp > 0 && Math.abs(f.x - p.x) < 240 && Math.abs(f.y - p.y) < 150);
       const fight = boss ? (r.id === run.world.finalRoom ? 3 : 2) : near ? 1 : 0;
-      const mode = run.over === 1 ? 'dead' : run.over === 2 ? 'won' : top ? 'pause' : 'play';
+      const mode = run.over === 2 ? 'won' : run.over === 1 || this.ended ? 'dead' : top && top.name !== 'ability' ? 'pause' : 'play';
       sc = { mode, biome: BIOMES[r.biome].key, fight: fight as 0 | 1 | 2 | 3, lowHealth: p.hp > 0 && p.hp <= 2, seed: run.world.seedN };
     }
     const key = `${sc.mode}|${sc.biome}|${sc.fight}|${sc.lowHealth}|${sc.seed}`;
@@ -272,7 +307,7 @@ export class Game {
   }
 
   private frame(t: number): void {
-    const dt = Math.min(100, t - this.last);
+    const dt = Math.max(0, Math.min(100, t - this.last));
     this.last = t;
     this.frameMs.push(dt); if (this.frameMs.length > 240) this.frameMs.shift();
     this.input.poll();

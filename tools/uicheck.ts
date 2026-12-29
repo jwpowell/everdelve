@@ -164,6 +164,43 @@ try {
   check(hudCost.ui < 4 && mapCost.ui < 6 && routeCost.ui < 6, 'HUD, map and route overlay are cheap to draw',
     `per frame, forced to pixels: HUD ${hudCost.ui.toFixed(2)} ms, map ${mapCost.ui.toFixed(2)} ms, route ${routeCost.ui.toFixed(2)} ms (world alone ${hudCost.world.toFixed(2)} ms) at ${w}x${h}`, true);
 
+  console.log('autosave');
+  // walk out through a real door and see that the save follows
+  const door = await ev<{ room: number; x: number; y: number; dir: string; to: number } | null>(`(() => {
+    const g = window.everdelve, w = g.run.world;
+    for (const id of [w.startRoom, ...w.route.flatMap(s => s.path)]) {
+      const r = w.rooms[id], d = r.doors.find(d => (d.side === 0 || d.side === 1) && d.kind === 0);
+      if (d) return { room: id, x: d.side === 1 ? r.w * 16 - 40 : 40, y: d.pos * 16 - 14, dir: d.side === 1 ? 'ArrowRight' : 'ArrowLeft', to: d.to };
+    }
+    return null;
+  })()`);
+  if (!door) check(false, 'a side door to walk through was found');
+  else {
+    await ev(`window.everdelve.debug.tp(${door.room}, ${door.x}, ${door.y})`);
+    await sleep(250);
+    await page.keyboard.down(door.dir as never);
+    let moved = false;
+    for (let i = 0; i < 60 && !moved; i++) { await sleep(50); moved = (await state()).room !== door.room; }
+    await page.keyboard.up(door.dir as never);
+    await sleep(60);
+    const now = await state();
+    check(moved && now.room === door.to, 'walking through a door changes room', `room ${door.room} -> ${now.room}, wanted ${door.to}`);
+    const sv = await stored<{ roomId: number; frame: number; visited: number[] }>('save');
+    check(sv?.roomId === now.room && sv.visited[now.room] === 1 && now.frame - sv.frame < 30, 'and the run is saved on the way in', JSON.stringify([sv?.roomId, sv?.frame, now.frame]));
+  }
+  await ev(`window.dispatchEvent(new Event('pagehide'))`);
+  const sv1 = await stored<{ frame: number }>('save'), fr1 = (await state()).frame;
+  check(sv1 !== null && fr1 - sv1.frame < 12, 'closing the page saves the run as it is', `${sv1?.frame} vs ${fr1}`);
+  await sleep(200);
+  await ev(`(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); })()`);
+  await sleep(100);
+  const sv2 = await stored<{ frame: number }>('save'), hid = await state();
+  check(hid.screen === 'pause' && sv2?.frame === hid.frame, 'switching away pauses and saves', `${hid.screen} ${sv2?.frame} vs ${hid.frame}`);
+  check(await ev<boolean>(`window.everdelve.audio.log.includes('suspend')`), 'and the sound is told to stop');
+  await ev(`(() => { Object.defineProperty(document, 'hidden', { value: false, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); })()`);
+  check(await ev<boolean>(`window.everdelve.audio.log.includes('resume')`) && await screen() === 'pause', 'coming back wakes the sound and leaves the game paused');
+  await key('Escape'); await until('play');
+
   console.log('save and quit, continue');
   // somewhere other than the start, carrying things, hurt
   await ev(`(() => { const g = window.everdelve, w = g.run.world; const path = w.route[1].path; g.debug.tp(path[Math.min(2, path.length - 1)]); })()`);
@@ -279,6 +316,13 @@ try {
   await ev(`(() => { const g = window.everdelve; g.debug.start('${seed}'); g.debug.goto('won'); })()`);
   check(await until('summary') && await ev<string>('window.everdelve.top().kind') === 'won', 'a won run gets its summary');
   check(await stored('save') === null, 'and its save is removed');
+
+  console.log('a save from another world');
+  await ev(`(() => { const g = window.everdelve; g.debug.start('${seed}'); g.saveAndQuit(); const k = 'everdelve.v1.save', s = JSON.parse(localStorage.getItem(k)); s.extra = { world: 'not-this-one' }; localStorage.setItem(k, JSON.stringify(s)); })()`);
+  await page.reload(); await sleep(500);
+  await choose('Continue'); await sleep(200);
+  check(await screen() === 'title' && await ev<boolean>(`window.everdelve.top().message.length > 0`), 'a save that does not fit the world is refused with a word of why, not loaded wrong');
+  check(await stored('save') === null && await stored('save.unreadable') !== null, 'and is put aside, not destroyed');
 
   console.log('every screen draws');
   for (const name of ['title', 'seed', 'collection', 'settings', 'keys', 'pad', 'notes', 'pause', 'map', 'route', 'ability', 'dead']) {

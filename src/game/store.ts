@@ -72,3 +72,5 @@ export function loadSave(): SaveData | null {
 }
 export function writeSave(s: SaveData): void { writeKey('save', s); }
 export function clearSave(): void { removeKey('save'); }
+/** Keep a save that could not be loaded, out of the way, so it can be looked at. */
+export function setAside(s: SaveData): void { writeKey('save.unreadable', s); }
