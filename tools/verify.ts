@@ -13,6 +13,7 @@ import { WAY_GAP } from '../src/gen/lights';
 import { Nav } from '../src/gen/nav';
 import { MOVE } from '../src/sim/foes';
 import { roomEnv, hatchOpen, travelAny, blocked, mouthCells } from '../src/bot/roomcheck';
+import { lobeHold } from './lobegraph';
 import { runPool, serve, isMainThread } from './pool';
 import { seedFor, STARTER_POOL } from '../src/core/pool';
 
@@ -59,7 +60,11 @@ function check(seed: string, quick: boolean): Out {
     if (!after.length) fails.push(`lobe ${k}: no test after the introduction`);
     tests += after.length; combos += after.filter(g => g.purpose === 'combo').length;
     const intro = gs[0];
-    if (intro && (intro.spec.fam === 'PIT' || intro.spec.fam === 'LOWPIT') && intro.spec.variant === '') fails.push(`lobe ${k}: introduction can hurt`);
+    if (intro && (intro.stamp.t.includes(T.RIFT) || intro.stamp.t.includes(T.SPIKE))) fails.push(`lobe ${k}: introduction can hurt`);
+    // and not only on the intended route: in no order of play is there a way round the introduction or a test
+    const hold = lobeHold(w, k);
+    if (!hold.introHeld) fails.push(`lobe ${k}: a way round the introduction`);
+    if (!hold.tests || hold.testsHeld < hold.tests) fails.push(`lobe ${k}: a way round a test`);
   }
   // teasers: obstacles for ability k whose near side sits beside the route before k is owned
   const teasers: number[] = [];
