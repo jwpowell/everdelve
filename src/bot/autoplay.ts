@@ -140,6 +140,9 @@ export function autoplay(run: Run, maxFrames = 60 * 60 * 50, hooks?: PlayHooks):
       for (let k = 0; k < 30 && run.near !== pick.gid; k++) step(0, 'settle');
       if (run.near === pick.gid) { step(IN.U, 'take'); step(0, 'take'); if (run.mods.length) res.mods = run.mods.length; }
       if (!run.taken.has(pick.gid) && !run.swapped.has(pick.gid)) skip.add(pick.gid);
+    } else if (!broke && pick) {
+      // touching is enough, but the game needs a frame to notice (a reward appears the frame after the fight ends)
+      for (let k = 0; k < 6 && !run.taken.has(pick.gid) && !run.over && run.roomId === room; k++) step(0, 'take');
     } else if (!broke && what === 'door') { for (let k = 0; k < 4 && run.roomId === room && !run.over; k++) step(0, 'walk'); }
   }
   res.ok = run.over === 2;
