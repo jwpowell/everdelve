@@ -21,7 +21,7 @@ export function arriveAt(run: Run, roomId: number): void {
 }
 
 interface Job { seed: string; weapon: number; mods: number[]; trace: number; }
-interface Res { seed: string; room: number; kind: string; tag: string; win: boolean; dead: boolean; frames: number; hurt: number; hp: number; ms: number; }
+interface Res { seed: string; room: number; kind: string; tag: string; win: boolean; dead: boolean; frames: number; hurt: number; hp: number; ms: number; left: string[]; }
 const SWN = ['over', 'through', 'under', 'above', 'floor'];
 
 function one(job: Job): Res[] {
@@ -47,7 +47,7 @@ function one(job: Job): Res[] {
     }
     let tag = r.feature;
     if (r.boss >= 0) { const bd = w.bosses[r.boss]; tag = `${bd.final ? 'final ' : ''}${CHASSIS_NAME[bd.chassis]} ${bd.sweeps.map(s => SWN[s.kind] + ':' + ABILITIES[s.ability].key).join('+') || (bd.armor ? 'armor:' + ABILITIES[bd.ability].key : 'plain:' + ABILITIES[bd.ability].key)}`; }
-    out.push({ seed: job.seed, room: r.id, kind: r.feature, tag, win: run.fight.state === 3 || run.over === 2 || run.winT > 0, dead: run.over === 1, frames: run.frame, hurt: run.stats.hurt, hp: run.player.hp, ms: Date.now() - t0 });
+    out.push({ seed: job.seed, room: r.id, kind: r.feature, tag, win: run.fight.state === 3 || run.over === 2 || run.winT > 0, dead: run.over === 1, frames: run.frame, hurt: run.stats.hurt, hp: run.player.hp, ms: Date.now() - t0, left: run.foes.filter(f => f.hp > 0).map(f => w.bestiary[f.type].boss >= 0 ? 'boss' : w.bestiary[f.type].name) });
   }
   void SWEEP;
   return out;
@@ -65,14 +65,19 @@ async function main() {
   const res = (await runPool<Job, Res[]>(Array.from({ length: N }, (_, i) => ({ seed: prefix + i, weapon, mods, trace: -1 })))).flat();
   console.log(`${res.length} fights over ${N} seeds in ${((Date.now() - t0) / 1000).toFixed(0)} s  weapon=${weapon < 0 ? 'seed' : WEAPONS[weapon].name} mods=[${mods.map(m => MODS[m].name)}]`);
   const groups = new Map<string, Res[]>();
-  for (const r of res) { const k = r.kind === 'arena' ? 'arena' : r.tag; (groups.get(k) ?? groups.set(k, []).get(k)!).push(r); }
+  const full = flags.has('full');
+  for (const r of res) { const k = r.kind === 'arena' ? 'arena' : !full && r.tag.startsWith('final') ? 'final boss' : full ? r.tag : 'boss ' + r.tag.split(' ')[0] + ' ' + r.tag.split(' ')[1].split(':')[0]; (groups.get(k) ?? groups.set(k, []).get(k)!).push(r); }
   const rows = [...groups].sort((a, b) => a[0].localeCompare(b[0]));
   for (const [k, g] of rows) {
     const wins = g.filter(r => r.win), dead = g.filter(r => r.dead).length;
     const avg = (f: (r: Res) => number, a: Res[]) => (a.length ? a.reduce((s, r) => s + f(r), 0) / a.length : 0);
-    const ex = g.find(r => !r.win);
-    console.log(`${k.padEnd(44)} n=${String(g.length).padStart(3)} win ${String(wins.length).padStart(3)} dead ${String(dead).padStart(3)} timeout ${String(g.length - wins.length - dead).padStart(3)}  ${avg(r => r.frames / 60, wins).toFixed(0).padStart(3)} s  hurt ${avg(r => r.hurt, wins).toFixed(1)}  ${ex ? 'e.g. ' + ex.seed + ':' + ex.room : ''}`);
+    const secs = wins.map(r => r.frames / 60).sort((a, b) => a - b);
+    const ex = g.filter(r => !r.win).slice(0, 3).map(r => r.seed + ':' + r.room).join(' ');
+    console.log(`${k.padEnd(24)} n=${String(g.length).padStart(3)} win ${String(wins.length).padStart(3)} dead ${String(dead).padStart(3)} timeout ${String(g.length - wins.length - dead).padStart(3)}  ${avg(r => r.frames / 60, wins).toFixed(0).padStart(3)} s (${secs.length ? secs[0].toFixed(0) + '-' + secs[secs.length - 1].toFixed(0) : ''})  hurt ${avg(r => r.hurt, wins).toFixed(1)}  ${ex ? 'e.g. ' + ex : ''}`);
   }
+  const leftTally = new Map<string, number>();
+  for (const r of res) if (!r.win && !r.dead) for (const n of new Set(r.left)) leftTally.set(n, (leftTally.get(n) ?? 0) + 1);
+  if (leftTally.size) console.log('left standing at timeouts: ' + [...leftTally].sort((a, b) => b[1] - a[1]).map(([n, c]) => `${n} x${c}`).join(', '));
   const wins = res.filter(r => r.win).length;
   console.log(`total: ${wins}/${res.length} won, ${(res.reduce((s, r) => s + r.ms, 0) / 1000 / res.length).toFixed(1)} s cpu per fight`);
 }

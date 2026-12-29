@@ -3,7 +3,8 @@
 // (run left, jump, dash through, glide, slam...) and commits to the one that comes out best.
 import { Run, cloneRun, stepRun } from '../sim/run';
 import { IN, AB, T } from '../core/consts';
-import { slotBit, HH, tileAt } from '../sim/player';
+import { slotBit, HH, tileAt, clonePlayer } from '../sim/player';
+import { search } from './search';
 import { Foe, HZ } from '../sim/combat';
 import { SF } from '../sim/arms';
 import { ARMOR, DEF, ATK, TRIG } from '../sim/foes';
@@ -22,11 +23,11 @@ const P0: Policy = { name: '', dir: 0, stopAt: 999, jumpAt: -1, jumpHold: 0, jum
 const mk = (name: string, o: Partial<Policy>): Policy => ({ ...P0, ...o, name });
 const dbit = (d: number) => (d < 0 ? IN.L : d > 0 ? IN.R : 0);
 
-function target(run: Run): Foe | null {
+function target(run: Run, skip = -1): Foe | null {
   const p = run.player;
   let best: Foe | null = null, bd = 1e9;
   for (const f of run.foes) {
-    if (f.hp <= 0 || f.sealed) continue;
+    if (f.hp <= 0 || f.sealed || f.id === skip) continue;
     const d = Math.abs(f.x - p.x) + Math.abs(f.y - p.y) * 1.5 - (f.boss >= 0 ? 400 : 0) - (f.awake ? 60 : 0);
     if (d < bd) { bd = d; best = f; }
   }
@@ -118,8 +119,8 @@ function nearestRingDist(run: Run): number {
   return best;
 }
 
-export interface FightBot { pol: Policy; k: number; frames: number; decide: number; last: string; stall: number; dealt: number; }
-export function newFightBot(): FightBot { return { pol: P0, k: 0, frames: 0, decide: 0, last: '', stall: 0, dealt: 0 }; }
+export interface FightBot { pol: Policy; k: number; frames: number; decide: number; last: string; stall: number; dealt: number; path: number[] | null; pi: number; replan: number; skip: number; }
+export function newFightBot(): FightBot { return { pol: P0, k: 0, frames: 0, decide: 0, last: '', stall: 0, dealt: 0, path: null, pi: 0, replan: 0, skip: -1 }; }
 
 /** Score a look-ahead: staying unhurt matters most, then hurting them, then standing somewhere sensible. */
 function score(run: Run, g: Run, hp0: number, dealt0: number, armor0: number, bold: number): number {
@@ -190,9 +191,34 @@ function score(run: Run, g: Run, hp0: number, dealt0: number, armor0: number, bo
 }
 
 /** The bot's input for this frame of a fight. */
+/** Nothing has landed for a long while: plan a walk (real physics) to somewhere a level shot will reach the target. */
+function reposition(run: Run, bot: FightBot, tgt: Foe): void {
+  const p = run.player, r = run.room;
+  const reach = Math.min(120, Math.max(30, (run.gun.flags & SF.MELEE ? 26 : run.gun.speed * run.gun.life * 0.6)));
+  const sides = p.x >= tgt.x ? [1, -1] : [-1, 1];
+  for (const d of [reach, reach * 0.6]) for (const sd of sides) {
+    const gx = tgt.x + sd * (tgt.hw + d);
+    if (gx < 24 || gx > r.w * 16 - 24) continue;
+    const plan = search(run.env, [clonePlayer(p)], { goal: { x0: gx - 12, x1: gx + 12, y0: tgt.y - 4, y1: tgt.y + 4 }, bounds: { x0: 8, y0: 8, x1: r.w * 16 - 8, y1: r.h * 16 - 8 }, needGround: true, upright: true, guided: true, weight: 2, wantPath: true, maxStates: 250000 });
+    if (plan.ok && plan.path && plan.path.length > 0) { bot.path = plan.path; bot.pi = 0; return; }
+  }
+  bot.skip = tgt.id; // cannot get level with it: try another target for a while
+}
+
 export function fightInput(run: Run, bot: FightBot, horizon = 60): number {
-  const tgt = target(run);
-  if (run.stats.dealt > bot.dealt + 0.5 || !tgt) { bot.dealt = run.stats.dealt; bot.stall = 0; } else bot.stall++;
+  let tgt = target(run);
+  if (run.stats.dealt > bot.dealt + 0.5 || !tgt) { bot.dealt = run.stats.dealt; bot.stall = 0; bot.skip = -1; } else bot.stall++;
+  if (tgt && bot.skip === tgt.id) { const other = target(run, bot.skip); if (other) tgt = other; }
+  // a planned walk in progress
+  if (bot.path) {
+    if (bot.pi < bot.path.length && tgt && run.player.hp > 0) { bot.frames++; bot.last = 'reposition'; return bot.path[bot.pi++]; }
+    bot.path = null; bot.pol = P0; bot.k = 0; bot.decide = 0; bot.stall = 240;
+  }
+  if (tgt && tgt.boss < 0 && bot.stall >= 600 && run.frame >= bot.replan && run.player.ground && run.player.grav > 0) {
+    bot.replan = run.frame + 300;
+    reposition(run, bot, tgt);
+    if (bot.path) { bot.frames++; return bot.path[bot.pi++]; }
+  }
   const bold = Math.min(8, 1 + bot.stall / 200);
   if (bot.decide <= 0 || bot.k >= 200) {
     const cands = candidates(run, tgt);

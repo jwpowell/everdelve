@@ -93,7 +93,7 @@ export function makeFoe(rng: RNG, id: number, biome: number, tier: number, avoid
     if (!(parts & 8)) w[DEF.SPLIT] = 0;
     def = w.some(x => x > 0) ? wpick(rng, w) : DEF.NONE;
   }
-  if (def === DEF.SHELL && trig === TRIG.HURT) trig = TRIG.SIGHT; // a shell only opens to attack, so it must attack unprovoked
+  if (def === DEF.SHELL && (trig === TRIG.HURT || trig === TRIG.NEAR)) trig = TRIG.SIGHT; // a shell only opens to attack, so it must attack unprovoked and from a distance
   const body = move === MOVE.ANCHOR ? rng.pick([BODY.BLOCK, BODY.SPIRE, BODY.SLAB]) : move === MOVE.FLOAT ? rng.pick([BODY.ORB, BODY.SLAB, BODY.BLOCK]) : move === MOVE.DART ? rng.pick([BODY.WEDGE, BODY.ORB])
     : move === MOVE.HOP ? rng.pick([BODY.ORB, BODY.BLOCK, BODY.SPIRE]) : rng.pick([BODY.BLOCK, BODY.WEDGE, BODY.SLAB, BODY.ORB]);
   const big = !plain && rng.chance(0.25) ? 1.3 : 1;
@@ -197,7 +197,7 @@ export function makeBoss(rng: RNG, id: number, zone: number, biome: number, abil
     for (let i = 0; i < nMount; i++) { if (on & (1 << i)) { const [x, y] = slot(k++, cnt, arrangement); pos.push(Math.round(x), Math.round(y)); } else pos.push(0, 0); }
     phases.push({ on, pos, shed, grow, speed: 1 + 0.3 * ph, gap: Math.max(26, 64 - 16 * ph - zone * 3), hpFrac: 1 - (ph + 1) / nPhase });
   }
-  const hp = final ? 420 : Math.round(110 + 34 * zone);
+  const hp = final ? 520 : Math.round(130 + 40 * zone);
   const name = rng.pick(NAME_A) + rng.pick(NAME_B);
   return {
     id, name, title: `${final ? 'the Last ' : 'the ' + CHASSIS_NAME[chassis] + ' '}${rng.pick(TITLE_N)}`, zone, biome, ability, chassis, hw, hh, hp,
