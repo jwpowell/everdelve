@@ -276,6 +276,39 @@ function checkAndRoute(plan: Plan, rooms: RoomDef[], gates: GateInst[]): { route
   return { route, backtrack, routeSecs: Math.round(total / 60) };
 }
 
+/**
+ * Each lobe teaches in order: introduction, then at least one test, then its sigil, and there is no way round,
+ * whatever order the player goes in. The layout builds it so (the ring has one way in past the shrine, and
+ * `buildShortcuts` opens no other); this looks at the finished graph in case a later change to the layout
+ * lets one in, and throws the world away if so.
+ * (Every winning run needs all five sigils, so every winning run is taught all five abilities.)
+ */
+function checkLessons(plan: Plan, rooms: RoomDef[], gates: GateInst[]): void {
+  const G = new DoorGraph(rooms);
+  const start = rooms[plan.startRoom].doors.map((_, i) => G.base[plan.startRoom] + i);
+  const shrines = rooms.filter(r => r.feature === 'shrine');
+  /** Can some door of `target`, on side `area` of its obstacle, be reached in any order of play without crossing the obstacles in `shut`? */
+  const around = (shut: Set<number>, target: RoomDef, area: number): boolean => {
+    let have = 0;
+    for (;;) {
+      const { dist } = G.dijkstra(start, g => !shut.has(g) && gates[g].req.every(a => have & (1 << a)), new Set());
+      const at = (r: RoomDef, side: number) => r.doors.some((d, i) => d.area === side && dist[G.base[r.id] + i] < Infinity);
+      if (at(target, area)) return true;
+      let got = have;
+      for (const s of shrines) if (at(s, 0)) got |= 1 << s.pickups[0].id;
+      if (got === have) return false;
+      have = got;
+    }
+  };
+  for (let k = 1; k <= 5; k++) {
+    const intro = gates.find(g => g.zone === k && g.purpose === 'intro'), sigil = rooms.find(r => r.zone === k && r.arena);
+    const tests = gates.filter(g => g.zone === k && (g.purpose === 'test' || g.purpose === 'combo'));
+    if (!intro || !sigil || !tests.length) throw new GenFail(`lobe ${k} lacks a lesson`);
+    if (around(new Set([intro.id]), rooms[intro.room], 1)) throw new GenFail(`lobe ${k}: a way round the introduction`);
+    if (around(new Set(tests.map(g => g.id)), sigil, 0)) throw new GenFail(`lobe ${k}: a way round the tests`);
+  }
+}
+
 export function generateWorld(seedInput: string): WorldDef {
   const { seed, pool } = parseSeed(seedInput);
   const seedN = hashStr(seed);
@@ -287,6 +320,7 @@ export function generateWorld(seedInput: string): WorldDef {
       const plan = planWorld(rng.fork('plan'), pool.ab);
       const { rooms, gates, nPickups } = assemble(plan, rng.fork('rooms'));
       const { route, backtrack, routeSecs } = checkAndRoute(plan, rooms, gates);
+      checkLessons(plan, rooms, gates);
       const start = rooms[plan.startRoom];
       const pop = populate(rooms, plan.abilities, plan.zoneBiome, plan.finalRoom, nPickups, rng.fork('populate'), pool);
       for (const r of rooms) lightRoom(r);

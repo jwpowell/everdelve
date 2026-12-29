@@ -2,7 +2,7 @@
 // Structure: a hub, five ability lobes (each a loop that closes back on its entrance through a
 // one-way shutter), a final gauntlet, and gated side caches.
 import { RNG } from '../core/rng';
-import { ABILITIES, N_AB, CELL_W, CELL_H } from '../core/consts';
+import { ABILITIES, N_AB, CELL_W, CELL_H, T } from '../core/consts';
 import { FAMILIES, GATE_OPTIONS, GateSpec, buildStamp } from './gates';
 import { pickGate, WIND } from './calib';
 import { SIDE, OPP } from './types';
@@ -108,7 +108,7 @@ export class Layout {
     this.shape = rng.wpick([...SHAPES], [3, 2, 2, 2, 2]);
     this.spread = rng.wpick([...SPREADS], [4, 2, 1.5, 2, 1, 1]);
     this.halls = rng.pick([0.1, 0.3, 0.6]);
-    this.links = rng.pick([0, 2, 4, 7]);
+    this.links = rng.pick([1, 3, 5, 8]);
     const bz = rng.shuffle([2, 3, 4, 5]).slice(0, 2);
     bz.push(rng.chance(0.5) ? 1 : rng.pick([2, 3, 4, 5].filter(z => !bz.includes(z))));
     this.bossZones = new Set(bz);
@@ -183,14 +183,16 @@ export class Layout {
       if (req.length > 1 && !(o.mode === 'rel' && req.every(r => f.rel.includes(r)))) continue;
       const spec = pickGate(o, gcls, held, req, this.rng, 99, true, purpose === 'intro');
       if (!spec) continue;
-      const hazard = f.key === 'PIT' || f.key === 'LOWPIT' || f.key === 'SPIKERUN';
       if (purpose === 'intro' && (f.key === 'PIT' || f.key === 'LOWPIT') && spec.variant === '') spec.variant = 'mist';
       const st = buildStamp(spec);
+      // an ability is introduced on something that cannot hurt: every ability has such an obstacle, and if none
+      // fits here the shrine goes further round the ring
+      if (purpose === 'intro' && (st.t.includes(T.RIFT) || st.t.includes(T.SPIKE))) continue;
       const cw = Math.ceil((st.w + 14) / CELL_W), ch = Math.ceil((st.h + 2) / CELL_H);
       if (cw > maxW || ch > maxH) continue;
       const key = o.fam + '/' + o.variant;
       let wgt = (this.usedFam.get(primary) ?? []).includes(key) ? 1 : 5;
-      if (purpose === 'intro' && hazard) wgt *= 0.05; // introduce abilities on something that cannot hurt, if there is one
+      if (purpose === 'intro' && spec.variant === 'mist') wgt *= 0.05; // (a mist pit is harmless, but it does send you back: a ledge or a wall first, if there is one)
       cands.push({ spec, cw, ch, gcls, wgt, key });
     }
     if (req.length === 2) {
@@ -558,6 +560,12 @@ export class Layout {
    * it. Each opens from the room reached later (later rooms need every ability the earlier ones do, so a
    * shutter opened from there can lead nowhere new): closed, it is a wall; once opened it is a way back,
    * and a loop for later journeys.
+   *
+   * A lobe's rooms past its ability can be opened into only from the same lobe. The next lobe needs no more
+   * than the ability, not the lobe's tests: a player who takes it and turns back can be in the next lobe with
+   * every test still ahead, and a shutter from there into the far half of the ring would let him round them all
+   * to the boss. With this rule the introduction and the tests are the only way in, whatever order he goes in
+   * (`checkLessons` in worldgen.ts makes sure).
    */
   buildShortcuts(): void {
     const rng = this.rng;
@@ -575,6 +583,8 @@ export class Layout {
           seen.add(id);
           const b = this.rooms[id];
           if (!plain(b) || a.doors.some(d => d.to === b.id)) continue;
+          const [first, second] = a.order < b.order ? [a, b] : [b, a];
+          if (!first.pre && first.zone !== second.zone) continue; // (would open past another lobe's tests)
           // worth a door only if the way round is long: count rooms apart in the order they are reached
           const apart = Math.abs(a.order - b.order);
           if (apart < 4) continue;
