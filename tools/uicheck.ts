@@ -157,6 +157,10 @@ try {
   await key('KeyM'); check(await until('map'), 'M opens the map');
   const mapCost = await ev<{ world: number; all: number; ui: number }>('window.everdelve.debug.bench(90)');
   await key('KeyM'); check(await until('play'), 'M closes it');
+  await page.keyboard.down('KeyM'); await sleep(500);
+  const peek = await screen();
+  await page.keyboard.up('KeyM'); await sleep(120);
+  check(peek === 'map' && await screen() === 'play', 'holding M shows the map only while it is held');
   await key('KeyG'); check(await until('route'), 'G opens the route and progression overlay');
   const routeCost = await ev<{ world: number; all: number; ui: number }>('window.everdelve.debug.bench(90)');
   await key('KeyG'); check(await until('play'), 'G closes it');

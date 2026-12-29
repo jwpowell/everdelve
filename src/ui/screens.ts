@@ -85,7 +85,9 @@ export class TitleScreen implements Screen {
     const lines = wrapText(hint, Math.min(W - 40, 330));
     lines.forEach((l, i) => ui.text(l, W / 2, my + rows * ROW_H + 12 + i * 10, this.message ? COL.accent : COL.dim, { align: 1 }));
     footer(ui, this.game, [['\u2191\u2193', 'choose'], [okKey(this.game), 'accept']]);
+    const p = this.game.profile;
     if (!storageWorks()) ui.text('This browser will not let the game keep anything between visits.', W - 8, H - 13, COL.bad, { align: 2 });
+    else if (p.runs > 0) ui.text(`${p.runs} run${p.runs === 1 ? '' : 's'}  \u2022  ${p.wins} won` + (p.bestWin > 0 ? `  \u2022  best ${clockText(p.bestWin)}` : ''), W - 8, H - 13, COL.faint, { align: 2 });
   }
 }
 
@@ -586,8 +588,7 @@ export class NoteEntryScreen implements Screen {
   update(_nav: Nav): void { /* the text field has the keyboard */ }
   draw(ui: UI): void {
     ui.shade(0.7);
-    ui.text('WRITING A NOTE', ui.W / 2, ui.H * 0.16, COL.accent, { align: 1 });
-    ui.text('Enter keeps it, Esc throws it away.', ui.W / 2, ui.H * 0.16 + 12, COL.dim, { align: 1 });
+    ui.text('WRITING A NOTE', ui.W / 2, ui.H * 0.2, COL.accent, { align: 1 });
     void this.game;
   }
 }
