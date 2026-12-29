@@ -84,8 +84,8 @@ export function enterRoom(run: Run, id: number): void {
   run.roomId = id; run.room = r;
   run.env = buildEnv(run, r);
   run.roomFrames = 0;
-  if (!run.visited[id]) { run.visited[id] = 1; run.stats.rooms++; }
-  if (r.gate) run.gateSeen[r.gate.id] = 1;
+  if (!run.visited[id] && !run.ghost) { run.visited[id] = 1; run.stats.rooms++; }
+  if (r.gate && !run.ghost) run.gateSeen[r.gate.id] = 1;
   enterCombat(run);
 }
 
@@ -277,13 +277,13 @@ export function stepRun(run: Run, inp: number): void {
   for (const pl of r.plates) {
     if (pl.kind === 0 ? run.hatches.has(pl.id * 4 + pl.idx) : run.shutters.has(pl.id)) continue;
     if (!overlapsTile(p, pl.x, pl.y - 2, pl.y)) continue;
-    if (pl.kind === 0) { openHatch(run, pl.id, pl.idx); run.gatePassed[pl.id] = 1; } else openShutter(run, pl.id);
+    if (pl.kind === 0) { openHatch(run, pl.id, pl.idx); if (!run.ghost) run.gatePassed[pl.id] = 1; } else openShutter(run, pl.id);
     run.events.push({ k: 'plate', x: pl.x * 16 + 8, y: pl.y * 16 + 16, a: pl.kind });
   }
   // obstacles count as passed once we stand beyond them
   if (r.gate && !run.gatePassed[r.gate.id] && p.ground) {
     const g = r.gate, beyond = g.mirrored ? p.x < g.ox * 16 : p.x > (g.ox + g.stamp.w) * 16;
-    if (beyond) run.gatePassed[g.id] = 1;
+    if (beyond && !run.ghost) run.gatePassed[g.id] = 1;
   }
 
   // pickups: abilities, hearts and sigils are taken by touch; weapons and modifiers are a choice (press UP)

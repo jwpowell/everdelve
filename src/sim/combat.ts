@@ -181,7 +181,7 @@ function killFoe(run: Run, f: Foe): void {
   f.hp = 0;
   clearHaz(run, f.id);
   run.stats.kills++;
-  if (f.spawn >= 0) run.killed.add(run.roomId * 64 + f.spawn);
+  if (f.spawn >= 0 && !run.ghost) run.killed.add(run.roomId * 64 + f.spawn); // a look-ahead copy shares these sets with the real run: it may read them, never write
   event(run, f.boss >= 0 ? 'bossDie' : 'foeDie', f.x, f.y, f.type, f.hw);
   if (f.boss >= 0) {
     run.es.length = 0; run.hz.length = 0;
@@ -883,7 +883,7 @@ function stepFight(run: Run): void {
     return;
   }
   ft.state = 3;
-  run.cleared.add(r.id);
+  if (!run.ghost) run.cleared.add(r.id);
   lockTiles(run, false);
   event(run, 'cleared', p.x, p.y, r.boss >= 0 ? 1 : 0);
 }
