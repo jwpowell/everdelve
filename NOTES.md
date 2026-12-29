@@ -17,6 +17,11 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   - `rooms.ts SEED [room]` — a seed's abilities, bestiary, bosses, loot; ASCII of one room. `pooltest.ts` — limited-pool worlds.
   - `mapdump.ts world SEED [scale] | sheet N | room SEED ids` — PNGs in `out/`.
   - `shot.ts name [seed] [js] [w] [h]` — screenshot of the real game in headless Chrome (`window.everdelve`).
+  - `preview.ts name:"params" ...` — screenshots of the renderer alone (`src/render/preview.ts`): `seed=F0&room=24&frames=300`
+    (room by id, or `boss`, `boss:1`, `arena`, `final`, `shrine`, `biome:forge`; the fight bot plays `frames` first), and
+    sheets: `sheet=foes | bosses | tiles | player | pickups`. Also reports the draw cost per frame.
+  - `stress.ts [--quick]` — every weapon with every modifier set (1–3): crashes, time against a plain Needle, lost fights,
+    sim cost with the trigger held. Writes `out/stress.json`.
 - **Memory**: `run.mjs` runs every tool in its own systemd scope with a memory cap (`EVERDELVE_MEM`, default 24G, 0 = off) and
   `tools/pool.ts` sizes the worker pool by memory (`mb` per worker; `EVERDELVE_THREADS`, `EVERDELVE_BUDGET_MB`). A runaway job
   once took the whole terminal session down (56 GB); never launch a wide job without the cap, and measure one instance first.
@@ -47,7 +52,13 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
 - `src/bot` — `search.ts` (search over real physics; frontier nodes hold no player record, they are replayed from the parent),
   `roomcheck.ts`, `walker.ts` (route + door goals), `fighter.ts` (look-ahead fight bot: rolls candidate policies on
   `cloneRun` copies), `autoplay.ts` (whole-run bot).
-- `src/game`, `src/render` — browser shell, input (rebinding), renderer.
+- `src/game` — browser shell, input (rebinding).
+- `src/render` — all art, generated in code. `palette.ts` (six biome skins + the global colour rules), `tiles.ts` (terrain
+  into cached chunk canvases; obstacle tiles look the same in every biome), `backdrop.ts` (parallax silhouettes per biome),
+  `actors.ts` (player, enemies and bosses drawn part by part from the same data the sim uses, shots, telegraphs, pickups),
+  `fx.ts` (particles/shake/flash from sim events), `renderer.ts` (camera, passes, water, darkness for the dark biome).
+  Colour rules: hot red/magenta = hurts; red-orange eye = enemy; cyan/white = you, your shots, ability shrines;
+  gold = loot; green = health; terrain and backdrop stay dark and muted. `Renderer.opts` = `{ shake, flashes }`.
 
 ## Guarantees and how they are enforced
 - Winnable in order / abilities not reachable out of order / start reachable from everywhere with no abilities:

@@ -360,7 +360,14 @@ export function drawBoss(g: G, f: Foe, bd: BossDef, skin: Skin, run: Run, time: 
   }
   // ---- hull ----
   g.translate(f.x, cy);
-  const hull = () => { poly(g, [-hw, -hh * 0.45, -hw * 0.62, -hh, hw * 0.62, -hh, hw, -hh * 0.45, hw, hh * 0.5, hw * 0.7, hh, -hw * 0.7, hh, -hw, hh * 0.5]); };
+  // three hull shapes, all filling the box that can be hit; the last guardian wears horns
+  const shape = bd.final ? 0 : (bd.id + (run.world.seedN >>> 4)) % 3;
+  const hull = () => {
+    if (shape === 1) poly(g, [-hw, -hh, hw, -hh, hw, -hh * 0.05, hw * 0.6, hh, -hw * 0.6, hh, -hw, -hh * 0.05]);
+    else if (shape === 2) { g.beginPath(); g.moveTo(-hw, hh); g.lineTo(-hw, -hh * 0.2); g.bezierCurveTo(-hw, -hh * 1.05, -hw * 0.5, -hh, 0, -hh); g.bezierCurveTo(hw * 0.5, -hh, hw, -hh * 1.05, hw, -hh * 0.2); g.lineTo(hw, hh); g.closePath(); }
+    else poly(g, [-hw, -hh * 0.45, -hw * 0.62, -hh, hw * 0.62, -hh, hw, -hh * 0.45, hw, hh * 0.5, hw * 0.7, hh, -hw * 0.7, hh, -hw, hh * 0.5]);
+  };
+  if (bd.final) { g.fillStyle = C.steelDark; for (const sx of [-1, 1]) { poly(g, [sx * hw * 0.62, -hh, sx * (hw + 5), -hh - 9, sx * hw, -hh * 0.45]); g.fill(); } g.fillStyle = C.steelLight; for (const sx of [-1, 1]) { poly(g, [sx * (hw + 5), -hh - 9, sx * (hw + 1.5), -hh - 3.5, sx * (hw + 3.2), -hh - 3]); g.fill(); } }
   hull(); g.fillStyle = skin.foeA; g.fill();
   g.save(); g.clip();
   g.fillStyle = skin.foeB; g.fillRect(-hw, hh * 0.2, hw * 2, hh);
