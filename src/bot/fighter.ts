@@ -115,6 +115,11 @@ function candidates(run: Run, tgt: Foe | null, toLive = -1): Policy[] {
   return out;
 }
 
+/** How far a shot gets (px). A returning disc slows on the way out and turns back at 42 % of its life. */
+function gunReach(gun: Run['gun']): number {
+  if (gun.flags & SF.RETURN) return (gun.speed * (1 - Math.pow(0.975, Math.floor(gun.life * 0.42)))) / 0.025;
+  return gun.life * gun.speed;
+}
 function nearestWallDist(run: Run): number {
   const p = run.player, f = run.fight;
   return Math.min(p.x - f.x0, f.x1 - p.x);
@@ -152,7 +157,7 @@ function score(run: Run, g: Run, hp0: number, dealt0: number, armor0: number, bo
   if (tgt) {
     const dx = Math.abs(tgt.x - p.x), dy = tgt.y - p.y;
     const gun = g.gun;
-    const reach = gun.flags & SF.BEAM ? gun.life * gun.speed : gun.life * gun.speed * (gun.flags & SF.RETURN ? 0.45 : 1);
+    const reach = gunReach(gun);
     // stand where the weapon reaches (measured from the target's edge), no closer than needed
     const short = reach < 60;
     const far = tgt.hw + Math.max(24, Math.min(170, reach * 0.8)), nearD = tgt.hw + (short ? 12 : Math.min(far - tgt.hw - 10, 56));
@@ -207,7 +212,7 @@ function score(run: Run, g: Run, hp0: number, dealt0: number, armor0: number, bo
 /** Nothing has landed for a long while: plan a walk (real physics) to somewhere a level shot will reach the target. */
 function reposition(run: Run, bot: FightBot, tgt: Foe): void {
   const p = run.player, r = run.room;
-  const reach = Math.min(120, Math.max(30, (run.gun.flags & SF.MELEE ? 26 : run.gun.speed * run.gun.life * 0.6)));
+  const reach = Math.min(120, Math.max(30, (run.gun.flags & SF.MELEE ? 26 : gunReach(run.gun) * 0.6)));
   const sides = p.x >= tgt.x ? [1, -1] : [-1, 1];
   for (const d of [reach, reach * 0.6]) for (const sd of sides) {
     const gx = tgt.x + sd * (tgt.hw + d);
