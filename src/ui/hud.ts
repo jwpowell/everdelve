@@ -200,6 +200,16 @@ export class Hud {
       ax += 17;
     }
 
+    // ---- the first moments of a run: which buttons do what ----
+    if (!quiet && run.frame < 600 && run.stats.rooms <= 1 && run.near < 0 && !run.over) {
+      const a = run.frame < 20 ? run.frame / 20 : run.frame > 540 ? (600 - run.frame) / 60 : 1;
+      const parts: [string, string][] = [[input.label('left') + input.label('right'), 'move'], [input.label('jump'), 'jump'], [input.label('fire'), 'fire'], [input.label('map'), 'map'], [input.label('pause'), 'pause']];
+      let tw = -8;
+      for (const [k, t] of parts) tw += ui.keycapWidth(k) + 3 + textWidth(t) + 8;
+      let x = Math.round((W - tw) / 2);
+      for (const [k, t] of parts) { x += ui.keycap(k, x, 68, false, a) + 3; x += ui.text(t, x, 69, COL.text, { outline: true, alpha: a }) + 8; }
+    }
+
     // ---- clock, top right ----
     if (this.clock) ui.text(clockText(run.frame), W - 6, 6, COL.dim, { align: 2, outline: true });
 
