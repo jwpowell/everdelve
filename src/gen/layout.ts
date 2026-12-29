@@ -26,9 +26,40 @@ export interface Plan {
 interface Cell { x: number; y: number; }
 interface PlanG { spec: GateSpec; cw: number; ch: number; gcls: string; }
 
+// Lobe footprints: width, height (cells) and base weight. A lobe is the ring of rooms round its footprint.
 const FOOTPRINTS: [number, number, number][] = [
   [3, 3, 4], [4, 3, 6], [3, 4, 4], [4, 4, 4], [5, 3, 6], [3, 5, 3], [4, 2, 3], [5, 2, 4], [6, 2, 3], [6, 3, 4], [5, 4, 3], [2, 4, 1], [2, 5, 1], [7, 3, 2], [7, 2, 2],
+  // towers, strands and great blocks
+  [2, 6, 1], [2, 7, 0.6], [3, 6, 1], [3, 7, 0.6], [8, 2, 1], [9, 2, 0.6], [8, 3, 1], [5, 5, 1], [6, 4, 1], [4, 5, 1.5],
 ];
+
+/**
+ * A world's build: drawn once per world, it leans every choice of shape the same way, so that two worlds
+ * differ in outline and grain and not only in detail.
+ *   shape   what its lobes look like: tall towers, long strands, tight knots, great rings, or a mix
+ *   spread  where lobes hang from what came before: any side, downward (a delve), upward (a climb),
+ *           sideways (a sprawl), or all to one side (a march east or west)
+ *   halls   how often a plain stretch of a lobe is one big room (long, or two cells tall) instead of small ones
+ *   links   how many shortcuts (shutters that open from the later side) tie neighbouring rooms together
+ */
+export const SHAPES = ['mixed', 'tall', 'wide', 'knot', 'grand'] as const;
+export const SPREADS = ['any', 'delve', 'climb', 'sprawl', 'east', 'west'] as const;
+function footWeight(shape: string, W: number, H: number, base: number): number {
+  if (shape === 'tall') return H >= W + 2 ? base * 8 : H > W ? base * 4 : H === W ? base * 0.4 : base * 0.05;
+  if (shape === 'wide') return W >= H + 4 ? base * 6 : W >= H + 2 ? base * 3 : base * 0.05;
+  if (shape === 'knot') return W * H <= 12 && Math.abs(W - H) <= 1 ? base * 4 : W * H <= 12 ? base : base * 0.03;
+  if (shape === 'grand') return W + H >= 10 ? base * 10 : W + H === 9 ? base * 4 : base * 0.1;
+  return base;
+}
+function sidePool(spread: string): number[] {
+  const { L, R, U, D } = SIDE;
+  if (spread === 'delve') return [D, D, D, D, L, R];
+  if (spread === 'climb') return [U, U, U, U, L, R];
+  if (spread === 'sprawl') return [L, R, L, R, L, R, L, R, U, D];
+  if (spread === 'east') return [R, R, R, R, R, R, U, D];
+  if (spread === 'west') return [L, L, L, L, L, L, U, D];
+  return [L, R, L, R, U, D];
+}
 
 export function drawAbilities(rng: RNG, mask = (1 << N_AB) - 1): number[] {
   for (;;) {
@@ -70,9 +101,14 @@ export class Layout {
   entries: PRoom[] = [];
   bossZones: Set<number>;
   finalRoom = -1;
+  shape: string; spread: string; halls: number; links: number;
 
   constructor(public rng: RNG, public ab: number[], public zoneBiome: number[]) {
     this.mode = rng.wpick(['hub', 'chain', 'mixed'], [3, 3, 4]);
+    this.shape = rng.wpick([...SHAPES], [3, 2, 2, 2, 2]);
+    this.spread = rng.wpick([...SPREADS], [4, 2, 1.5, 2, 1, 1]);
+    this.halls = rng.pick([0.1, 0.3, 0.6]);
+    this.links = rng.pick([0, 2, 4, 7]);
     const bz = rng.shuffle([2, 3, 4, 5]).slice(0, 2);
     bz.push(rng.chance(0.5) ? 1 : rng.pick([2, 3, 4, 5].filter(z => !bz.includes(z))));
     this.bossZones = new Set(bz);
@@ -197,7 +233,7 @@ export class Layout {
   // ---------------- hub ----------------
   buildHub(): void {
     const rng = this.rng;
-    const style = rng.pick(['row', 'column', 'ell', 'tee', 'plus', 'stair']);
+    const style = rng.pick(['row', 'column', 'ell', 'tee', 'plus', 'stair', 'trunk', 'avenue', 'court']);
     this.hubStyle = style;
     const start = this.add(0, 0, rng.int(1, 2), 1, 0, 'start', 0);
     start.feature = 'start';
@@ -220,6 +256,9 @@ export class Layout {
     else if (style === 'ell') { const a = grow(start, rng.chance(0.5) ? SIDE.R : SIDE.L, 2, 1); const b = a && grow(a, SIDE.D, 1, 2); if (b && rng.chance(0.5)) grow(b, rng.chance(0.5) ? SIDE.R : SIDE.L, w(), 1); }
     else if (style === 'tee') { grow(start, SIDE.L, w(), 1); grow(start, SIDE.R, w(), 1); const d = grow(start, SIDE.D, 1, w()); if (d && rng.chance(0.4)) grow(d, SIDE.D, 1, 1); }
     else if (style === 'plus') { grow(start, SIDE.L, 1, 1); grow(start, SIDE.R, 1, 1); grow(start, SIDE.U, 1, 1); grow(start, SIDE.D, 1, 1); }
+    else if (style === 'trunk') { let r: PRoom | null = start; const n = rng.int(3, 4); for (let i = 0; i < n && r; i++) r = grow(r, SIDE.D, 1, rng.int(1, 2)); } // a shaft of rooms straight down
+    else if (style === 'avenue') { const a = grow(start, SIDE.R, rng.int(2, 3), 1); const b = grow(start, SIDE.L, rng.int(2, 3), 1); if (a) grow(a, SIDE.R, 1, 1); if (b && rng.chance(0.5)) grow(b, SIDE.L, 1, 1); } // long halls either side
+    else if (style === 'court') { const c = grow(start, SIDE.D, 2, 2); if (c) { grow(c, SIDE.L, 1, 1); grow(c, SIDE.R, 1, 1); if (rng.chance(0.5)) grow(c, SIDE.D, 1, 1); } } // one great room under the start
     else { let r: PRoom | null = start; const hs = rng.chance(0.5) ? SIDE.R : SIDE.L; for (let i = 0; i < 3 && r; i++) r = grow(r, i % 2 === 0 ? hs : SIDE.D, 1, 1); }
     for (const r of this.rooms) { r.pre = true; this.pre[0].push(r); }
   }
@@ -251,7 +290,8 @@ export class Layout {
     const A = this.ab[k - 1];
     const heldPre = this.heldAt(k, false), heldPost = this.heldAt(k, true);
     const P = rng.pick(this.parentsFor(k, tries));
-    const s = rng.pick([SIDE.L, SIDE.R, SIDE.L, SIDE.R, SIDE.U, SIDE.D]);
+    // (a crowded map stops being choosy about where the next lobe hangs and what shape it has)
+    const s = rng.pick(sidePool(tries > 160 ? 'any' : this.spread));
     if (s >= 2 && P.gate) return false;
     const ns = this.neighborCells(P, s);
     if (!ns.length) return false;
@@ -276,7 +316,8 @@ export class Layout {
       this.link(P, T, 0, true, -1, this.endFor(T, true));
       ex = eDir > 0 ? tx + tw : tx - 1; ey = ty + rng.int(0, th - 1);
     } else { ex = n.x; ey = n.y; }
-    const [W, H] = rng.wpick(FOOTPRINTS, FOOTPRINTS.map(f => f[2]));
+    const shape = tries > 220 ? 'mixed' : this.shape;
+    const [W, H] = rng.wpick(FOOTPRINTS, FOOTPRINTS.map(f => footWeight(shape, f[0], f[1], f[2])));
     const fx = eDir > 0 ? ex : ex - W + 1;
     let top: boolean;
     if (!T && s === SIDE.D) top = true; else if (!T && s === SIDE.U) top = false; else top = rng.chance(0.5);
@@ -373,8 +414,16 @@ export class Layout {
 
         }
         if (!room) {
-          used = Math.min(rem, rng.chance(0.35) ? 2 : 1);
-          room = runRoom(cells.slice(i, i + used), shrine ? 'path' : 'approach', shrine ? heldPost : heldPre, horiz);
+          // a plain stretch: small rooms, or one hall (up to three cells long; on a level run sometimes two tall, into the ring)
+          const hall = rng.chance(this.halls);
+          used = Math.min(rem, hall ? rng.int(2, 3) : rng.chance(0.3) ? 2 : 1);
+          let grow = 0;
+          if (horiz && hall && rng.chance(0.6)) {
+            const y = cells[i].y, x0 = Math.min(cells[i].x, cells[i + used - 1].x);
+            const inward = y === fy ? 1 : -1;
+            if (H >= 3 && this.isFree(x0, y + inward, used, 1)) grow = inward;
+          }
+          room = runRoom(cells.slice(i, i + used), shrine ? 'path' : 'approach', shrine ? heldPost : heldPre, horiz, grow);
           (room as PRoom).wind = wind;
         }
         const rr = room as PRoom;
@@ -467,29 +516,86 @@ export class Layout {
             && (early ? (r.zone < j || (r.zone === j && r.pre)) : r.zone > j || (r.zone === j && !r.pre)));
           if (!pool.length) break;
           const P = rng.pick(pool);
-          const s = rng.chance(0.5) ? SIDE.L : SIDE.R;
+          // where it hangs: beside its room, above or below it, or at the end of a short spur
+          const how = rng.wpick(['side', 'vertical', 'spur'], [5, P.gate ? 0 : 2.5, 2.5]);
+          const s = how === 'vertical' ? (rng.chance(0.5) ? SIDE.U : SIDE.D) : rng.chance(0.5) ? SIDE.L : SIDE.R;
           const ns = this.neighborCells(P, s);
           if (!ns.length) continue;
-          const n = rng.pick(ns);
-          const dirX = s === SIDE.R ? 1 : -1;
+          let n = rng.pick(ns);
+          const dirX = s === SIDE.R ? 1 : s === SIDE.L ? -1 : rng.chance(0.5) ? 1 : -1;
           const held = this.heldAt(j, true) | P.held;
           const wind = P.cls === 'W' ? (rng.chance(0.5) ? WIND : -WIND) : 0;
           const snap = this.snapshot();
           try {
+            let from = P;
+            if (how === 'spur') {
+              const sp = this.add(n.x, n.y, 1, 1, P.zone, 'spur', P.held);
+              sp.pre = false;
+              this.link(P, sp);
+              from = sp; n = { x: n.x + dirX, y: n.y };
+              if (this.occ.has(this.key(n.x, n.y))) throw new GenFail('cache space');
+            }
             const g = this.planGate([this.ab[j - 1]], held, 'cache', 2, 2, { cls: P.cls, wind }, dirX);
             if (!g) throw new GenFail('cache gate');
             const cx = dirX > 0 ? n.x : n.x - g.cw + 1;
-            const cy = n.y - (g.ch > 1 ? rng.int(0, g.ch - 1) : 0);
+            const cy = how === 'vertical' ? (s === SIDE.D ? n.y : n.y - g.ch + 1) : n.y - (g.ch > 1 ? rng.int(0, g.ch - 1) : 0);
             if (!this.isFree(cx, cy, g.cw, g.ch)) throw new GenFail('cache space');
             const r = this.add(cx, cy, g.cw, g.ch, P.zone, 'cache', held);
             r.wind = wind; r.feature = 'cache';
             r.gate = this.mkGate(g, [this.ab[j - 1]], held, 'cache', dirX);
-            this.link(P, r);
+            if (how === 'vertical') this.link(from, r, 0, true, -1, this.endFor(r, true)); else this.link(from, r);
             break;
           } catch (e) { if (!(e instanceof GenFail)) throw e; this.restore(snap); }
         }
       }
     }
+  }
+
+  // ---------------- shortcuts ----------------
+  /**
+   * Shutters between plain rooms that happen to be neighbours on the map but far apart on the way through
+   * it. Each opens from the room reached later (later rooms need every ability the earlier ones do, so a
+   * shutter opened from there can lead nowhere new): closed, it is a wall; once opened it is a way back,
+   * and a loop for later journeys.
+   */
+  buildShortcuts(): void {
+    const rng = this.rng;
+    if (!this.links) return;
+    // (a spur is made late but hangs off an early room: its place in the order says nothing, so it gets no shortcut)
+    const plain = (r: PRoom) => !r.gate && !r.boss && !r.feature && r.role !== 'entry' && r.role !== 'cache' && r.role !== 'spur' && r.role !== 'threshold' && r.zone !== 6 && r.doors.length <= 3;
+    const cands: [PRoom, PRoom, number][] = [];
+    for (const a of this.rooms) {
+      if (!plain(a)) continue;
+      for (const side of [SIDE.R, SIDE.D]) {
+        const seen = new Set<number>();
+        for (const c of this.neighborCellsAll(a, side)) {
+          const id = this.occ.get(this.key(c.x, c.y));
+          if (id === undefined || seen.has(id)) continue;
+          seen.add(id);
+          const b = this.rooms[id];
+          if (!plain(b) || a.doors.some(d => d.to === b.id)) continue;
+          // worth a door only if the way round is long: count rooms apart in the order they are reached
+          const apart = Math.abs(a.order - b.order);
+          if (apart < 4) continue;
+          cands.push([a, b, Math.min(apart, 30) + (a.zone !== b.zone ? 12 : 0)]);
+        }
+      }
+    }
+    let made = 0;
+    while (made < this.links && cands.length) {
+      const i = rng.wpick(cands.map((_, k) => k), cands.map(c => c[2]));
+      const [a, b] = cands.splice(i, 1)[0];
+      if (a.doors.length > 3 || b.doors.length > 3) continue;
+      const later = a.order > b.order ? a : b, earlier = later === a ? b : a;
+      this.link(later, earlier, 1, true);
+      made++;
+    }
+  }
+  neighborCellsAll(r: PRoom, side: number): Cell[] {
+    const out: Cell[] = [];
+    if (side === SIDE.R) for (let y = r.cy; y < r.cy + r.ch; y++) out.push({ x: r.cx + r.cw, y });
+    else for (let x = r.cx; x < r.cx + r.cw; x++) out.push({ x, y: r.cy + r.ch });
+    return out;
   }
 
   // ---------------- door positions ----------------
@@ -547,6 +653,7 @@ export function planWorld(rng: RNG, abMask = (1 << N_AB) - 1): Plan {
   for (let k = 1; k <= 5; k++) L.buildLobe(k);
   L.buildFinal();
   L.buildCaches();
+  L.buildShortcuts();
   L.assignDoors();
-  return { rooms: L.rooms, abilities, biomes, zoneBiome, style: L.hubStyle + '/' + L.mode, nShutters: L.nShut, startRoom: 0, finalRoom: L.finalRoom };
+  return { rooms: L.rooms, abilities, biomes, zoneBiome, style: [L.hubStyle, L.mode, L.shape, L.spread].join('/'), nShutters: L.nShut, startRoom: 0, finalRoom: L.finalRoom };
 }

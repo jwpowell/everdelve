@@ -287,6 +287,18 @@ async function main() {
         if (actives.length === 1) sets.push(1 << actives[0]);
         for (const extra of sets) tasks.push({ kind: 'audit', cls, name: `Invert adds nothing at ${f.key}(${p}) under a grounding field [${extra}]`, spec: { fam: f.key, p, variant: '', nf: true, hatch: false }, mask: passives | (1 << AB.INVERT) | extra, dir: 1, expect: false });
       }
+      // Slide is not size-relevant anywhere: with it, an ability set still cannot cross what is sized to keep that set out
+      for (const fk of ['PIT', 'LOWPIT', 'SPIKERUN']) {
+        const f = FAMILIES[fk];
+        const sets: number[] = [0];
+        for (const a of f.rel) sets.push(1 << a);
+        for (const [a, b2] of [[AB.DRIFT, AB.SURGE], [AB.SKYHOP, AB.DRIFT], [AB.DRIFT, AB.DASH], [AB.RAM, AB.DRIFT]]) if (f.rel.includes(a) && f.rel.includes(b2)) sets.push((1 << a) | (1 << b2));
+        for (const m of sets) {
+          const top = Math.max(env[cls][fk][m] ?? NaN, result.blk?.[cls]?.[fk]?.[m] ?? -1);
+          if (!(top === top) || top + 2 > f.pmax) continue;
+          tasks.push({ kind: 'audit', cls, name: `Slide adds nothing to [${ABILITIES.filter(x => m & (1 << x.id)).map(x => x.key).join('+') || 'no abilities'}] at ${fk}(${top + 2})`, spec: { fam: fk, p: top + 2, variant: '', nf: false, hatch: false }, mask: m | (1 << AB.SLIDE), dir: 1, expect: false });
+        }
+      }
       // numeric families: non-relevant abilities add nothing
       for (const f of Object.values(FAMILIES)) {
         if (f.fixed) continue;
