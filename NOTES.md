@@ -19,8 +19,9 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
     out from inside them). `--quick` skips the block proofs; `--combined` does only the physics of the two-ability obstacles.
   - `fight.ts N [prefix] [--weapon=k] [--mods=a,b] [--trace=SEED:ROOM]` — the fight bot against every arena and boss of N worlds;
     also lists any fight won in under 3 s.
-  - `shock.ts [N] [prefix] [--step=6] [--trace=SEED:ROOM:COLUMN]` — every boss floor shock, started with the player on every sixth
-    column: the bot must reach the refuge and take no hit (exits 1 on any). **Run after changing floor shocks, boss rooms or the bot.**
+  - `shock.ts [N] [prefix] [--step=6] [--slack=0] [--trace=SEED:ROOM:COLUMN]` — every boss floor shock, started with the player on every sixth
+    column: the bot must reach the refuge and take no hit (exits 1 on any). `--slack=20` takes 20 frames off each
+    warning, a person's reaction time: it must stay at 0 hits too. **Run after changing floor shocks, boss rooms or the bot.**
   - `play.ts N [prefix] [--trace=SEED]` — the whole-run bot: walks, fights, collects, beats the final boss. (`REC=frame` dumps
     inputs to `out/SEED.inputs.json`; `replay.ts SEED` replays them.)
   - `rooms.ts SEED [room]` — a seed's abilities, bestiary, bosses, loot; ASCII of one room. `pooltest.ts` — limited-pool worlds.
@@ -123,10 +124,14 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
 - Fight rooms (`tools/fightroom.ts`, run by `verify.ts`): both waves always hold `waveSize` enemies, and every floor shock has its
   refuge in the room (Burrow bosses get soil beds cut or raised in each stretch of floor). A wave shows itself for 40 frames
   before it acts or hurts. Knockback stops at walls (a drifter pushed into one could be neither hit nor left behind).
+- Tether throws, it does not hang: a floor shock is dodged in one flight, so where the rings are matters more than the warning. They
+  hang about eight columns apart, eight tiles over their own floor, clear of one-way ledges (landing on a ledge is standing). For the
+  same reason a warning is timed to the nearest end wall that `wallHolds`, not simply the nearest.
 - Burrow works from a crouch with room to stand (DOWN crouches first once you can slide); an inverted player on the ceiling aims
   DOWN into the room, as an upright one aims UP.
 - The fight bot re-decides every 5 frames, so a delayed plan always looks as good started later. Score sooner above later, and never
-  let a hit, a kill or a new boss phase leave the plan that causes it looking worse than waiting.
+  let a hit, a kill or a new boss phase leave the plan that causes it looking worse than waiting (after a kill the score is measured
+  from the next enemy, perhaps a room away; a dry spell makes landing anything count for more and more).
 - The whole-run bot plans to the door in one search; when that is too much to see at once and an obstacle lies between, it plans to
   the obstacle's near mouth, then its far one, then on (rather than searching longer).
 - An obstacle can be crossed without touching its plate (Blink and Drift go over it) and is then still shut from behind. The plate is

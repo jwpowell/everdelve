@@ -161,6 +161,35 @@ function soilBeds(r: RoomDef): void {
   }
 }
 
+/**
+ * Rings for a boss whose shock is dodged by Tether: every eight columns or so, so that wherever the player stands one is a step
+ * away. The pull ends at the ring and throws the player on; what counts is how long they stay up. So each ring hangs eight tiles
+ * over its own stretch of floor (not over the arena's lowest), with air above it, and clear of the one-way ledges of a hatch:
+ * whoever comes down on one of those is standing on something again, too soon.
+ */
+function rings(r: RoomDef): void {
+  const at = (x: number, y: number) => (y < 0 ? T.SOLID : r.t[y * r.w + x]), n = Math.round((r.w - 4) / 8);
+  let last = -9;
+  for (let i = 0; i < n; i++) {
+    const mid = 2 + ((r.w - 4) * (i + 0.5)) / n;
+    let bx = -1, by = 0, bs = -1e9;
+    for (let x = Math.max(3, Math.round(mid) - 4); x <= Math.min(r.w - 4, Math.round(mid) + 4); x++) {
+      const g = r.ground[x];
+      if (g < 9 || x - last < 5) continue;
+      for (const up of [8, 7, 6]) {
+        const y = g - up;
+        let s = -Math.abs(x - mid) - 6 * (8 - up), open = true;
+        for (let k = y - 1; k < g; k++) if (SOLID_T[at(x, k)]) open = false;
+        if (!open) continue;
+        for (let k = y - 2; k >= y - 4; k--) if (SOLID_T[at(x, k)]) s -= 3;
+        for (let c = x - 2; c <= x + 2; c++) { if (r.ground[c] < g) s -= 2; for (let k = y - 2; k < r.ground[c]; k++) if (at(c, k) === T.ONEWAY) s -= 5; }
+        if (s > bs) { bs = s; bx = x; by = y; }
+      }
+    }
+    if (bx >= 0) { r.anchors.push(bx * 16 + 8, by * 16); last = bx; }
+  }
+}
+
 export function populate(rooms: RoomDef[], abilities: number[], zoneBiome: number[], finalRoom: number, nPickups0: number, rng: RNG, pool: Pool = FULL_POOL): Populated {
   // ---- who lives where ----
   const bestiary: FoeType[] = [];
@@ -247,11 +276,9 @@ export function populate(rooms: RoomDef[], abilities: number[], zoneBiome: numbe
       r.boss = bd.id;
       r.spawns.push({ x: r.spot.x, y: r.spot.y - 70, enemy: foe, up: 1, wave: 0 });
       // what the arena must offer for the boss's ability attack
-      const floorRow = Math.floor(r.spot.y / 16);
       const needs = (a: number) => bd.sweeps.some(s => s.ability === a);
       if (needs(AB.TETHER)) {
-        // rings to hang from
-        for (const fx of [0.22, 0.5, 0.78]) r.anchors.push(Math.round(r.w * 16 * fx), (floorRow - 7) * 16);
+        rings(r); // rings to be thrown up by
       }
       if (needs(AB.BURROW)) {
         soilBeds(r); // beds of soil to dive into

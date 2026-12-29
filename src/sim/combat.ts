@@ -710,10 +710,25 @@ function stepFoe(run: Run, f: Foe): void {
 }
 
 // ---- bosses ----
+/**
+ * Can someone stay off the floor by this end wall (-1 left, 1 right)? It must be rough rock at the height a jump reaches (a locked
+ * door gives no hold), with no one-way ledge near it: coming down on a ledge is standing on something again.
+ */
+export function wallHolds(env: { w: number; h: number; t: Uint8Array }, side: number): boolean {
+  const c = side < 0 ? 1 : env.w - 2, edge = side < 0 ? 0 : env.w - 1, at = (x: number, y: number) => env.t[y * env.w + x];
+  let g = env.h - 1;
+  while (g > 7 && !(SOLID_T[at(c, g)] && !SOLID_T[at(c, g - 1)] && !SOLID_T[at(c, g - 2)])) g--;
+  for (let y = g - 4; y >= g - 5; y--) if (at(edge, y) !== T.SOLID || SOLID_T[at(c, y)]) return false;
+  for (let i = 0; i < 4; i++) for (let y = g - 7; y < g; y++) if (at(c - side * i, y) === T.ONEWAY) return false;
+  return true;
+}
 /** How far the player is (px, along the floor) from the nearest thing a floor shock's ability works with. */
 export function refugeDist(run: Run, ability: number): number {
   const ft = run.fight, p = run.player, env = run.env;
-  if (ability === AB.WALLKICK || ability === AB.CLAWS) return Math.max(0, Math.min(p.x - ft.x0, ft.x1 - p.x));
+  if (ability === AB.WALLKICK || ability === AB.CLAWS) {
+    const l = wallHolds(env, -1), r = wallHolds(env, 1), any = !l && !r;
+    return Math.max(0, Math.min(l || any ? p.x - ft.x0 : 1e9, r || any ? ft.x1 - p.x : 1e9));
+  }
   let best = 1e9;
   if (ability === AB.TETHER) { for (let i = 0; i < env.anchors.length; i += 2) best = Math.min(best, Math.abs(env.anchors[i] - p.x)); }
   else if (ability === AB.BURROW) { // (any soil with open air over it: a bed lies in the floor of its own column, or on it)
