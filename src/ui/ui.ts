@@ -17,10 +17,10 @@ export const COL = {
   accent: '#ffcf5a',
   good: '#86e39a',
   bad: '#ff6b5e',
-  health: '#ff8a7a',
+  health: '#6aff8a',
   ability: '#62e6ff',
   weapon: '#ffb45e',
-  mod: '#cfa6ff',
+  mod: '#ffe08a',
   part: '#ff93b4',
   sigil: '#ffe27a',
 };

@@ -123,7 +123,7 @@ export class Hud {
     const blink = low && this.flashes && ((ui.t >> 3) & 1) === 0;
     for (let i = 0; i < n; i++) {
       if (i < p.hp) ui.icon(ICON.heart, 7 + i * 9, 7, blink ? '#ffffff' : COL.health);
-      else ui.icon(ICON.heartEmpty, 7 + i * 9, 7, '#6a5560');
+      else ui.icon(ICON.heartEmpty, 7 + i * 9, 7, '#4a6152');
     }
     const need = run.world.coresNeeded;
     ui.panel(4, 19, need * 8 + 5, 12, 'rgba(0,0,0,0)', COL.panelSoft);
