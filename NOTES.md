@@ -11,9 +11,15 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   - `gentest.ts N [seed bad|ids]` — layout/interior shake-out, ASCII dumps.
   - `worlds.ts N` — generation stats and discard reasons.
   - `verify.ts N [prefix] [--quick]` — per-seed proof with real physics (rooms walkable, obstacles pass/blocked/return).
-  - `walk.ts N [prefix]` — bot walks the whole intended route with real inputs (no combat).
+  - `fight.ts N [prefix] [--weapon=k] [--mods=a,b] [--trace=SEED:ROOM]` — the fight bot against every arena and boss of N worlds.
+  - `play.ts N [prefix] [--trace=SEED]` — the whole-run bot: walks, fights, collects, beats the final boss. (`REC=frame` dumps
+    inputs to `out/SEED.inputs.json`; `replay.ts SEED` replays them.)
+  - `rooms.ts SEED [room]` — a seed's abilities, bestiary, bosses, loot; ASCII of one room. `pooltest.ts` — limited-pool worlds.
   - `mapdump.ts world SEED [scale] | sheet N | room SEED ids` — PNGs in `out/`.
   - `shot.ts name [seed] [js] [w] [h]` — screenshot of the real game in headless Chrome (`window.everdelve`).
+- **Memory**: `run.mjs` runs every tool in its own systemd scope with a memory cap (`EVERDELVE_MEM`, default 24G, 0 = off) and
+  `tools/pool.ts` sizes the worker pool by memory (`mb` per worker; `EVERDELVE_THREADS`, `EVERDELVE_BUDGET_MB`). A runaway job
+  once took the whole terminal session down (56 GB); never launch a wide job without the cap, and measure one instance first.
 
 ## Architecture
 - `src/core` — consts (tiles, abilities, input bits), integer RNG.
@@ -22,7 +28,9 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
 - `src/gen` — world generator:
   - `gates.ts` obstacle modules ("gates"): sealed boxes with 3-high vestibules; families LEDGE SHAFT WALLTOP PIT LOWPIT
     SPIKERUN (sized) and TUNNEL CRACKED GRATE SOILWALL BRITTLE (fixed); variants rough/updraft/rings/soil/mist; `nf` =
-    rift-ceiling variant used whenever the player holds Invert; `then` chains two obstacles (combined tests).
+    "grounding field" (`Stamp.fields`): set whenever the player holds Invert and the obstacle is not Invert's own; inside
+    the field Invert cannot be used and a flipped player is righted. `then` chains two obstacles (combined tests).
+    Clean approach: 3 columns outside each mouth are kept empty so nothing gives a higher or faster entry than calibrated.
     Every two-way obstacle has a far-side plate ("hatch") that opens it for good → everything is free in reverse.
   - `calib.ts` + `calib.json` — envelopes (largest size each ability subset can cross, per physics class N/L/WT/WH) and the
     base-move atlas (tile-to-tile moves with swept cells; soft flag = one-way platform there is harmless).
@@ -31,7 +39,14 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   - `layout.ts` — ability/biome draw, hub, five lobes (rings closing on their entry through a shutter), final gauntlet, caches.
   - `interior.ts` — heightfield + one-way "towers" + decoration, validated (doors connected both ways, no trap cells).
   - `worldgen.ts` — assemble, structural checks (order, free return, ≤60 s backtrack), intended route. Deterministic retry loop.
-- `src/bot` — `search.ts` (search over real physics), `roomcheck.ts`, `walker.ts` (route-following bot).
+  - `populate.ts` — bestiary per zone, bosses, cache loot, enemy placement, arena waves, boss-arena fittings (rings, soil).
+- `src/core/pool.ts` — the unlock pool. A seed is `BODY` (full pool) or `BODY-CODE` (CODE spells the pool: abilities, weapons,
+  modifiers, four lockable enemy parts). `STARTER_POOL`, `UNLOCK_ORDER`. World = f(seed string) always.
+- `src/sim/arms.ts` weapons + modifiers (recipes for one projectile model); `foes.ts` enemy parts, boss definitions,
+  ability-keyed boss sweeps and armour; `combat.ts` everything that fights (shots, foes, mounts, boss director, hazards, drops).
+- `src/bot` — `search.ts` (search over real physics; frontier nodes hold no player record, they are replayed from the parent),
+  `roomcheck.ts`, `walker.ts` (route + door goals), `fighter.ts` (look-ahead fight bot: rolls candidate policies on
+  `cloneRun` copies), `autoplay.ts` (whole-run bot).
 - `src/game`, `src/render` — browser shell, input (rebinding), renderer.
 
 ## Guarantees and how they are enforced
@@ -42,10 +57,15 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
 
 ## Decisions worth remembering
 - Pits use RIFT (not SPIKE) at the bottom: Plunge pogo on spikes escaped pits. Spikes remain pogo-able elsewhere.
-- Invert breaks vertical obstacles in combination with glide/dash/blink → `nf` tables are measured *with Invert held*;
-  combinations that still pass make that obstacle family unusable for that ability set (generator picks another or retries).
+- Invert broke other abilities' obstacles in combination with glide/dash/blink/plunge → grounding fields (above); one
+  calibration table serves both cases.
+- Blink clears ground and coyote time (a late jump could be carried into an obstacle).
+- `cloneRun` copies are "ghosts": they never edit shared tiles/sets. Anything in `stepRun` that loops until a tile changes
+  must skip ghosts (the cracked-wall flood fill did not, and ate 56 GB).
+- Bosses: every third action is a sweep keyed to the lobe's ability (over/through/under/above/floor) or armour that only
+  that ability breaks; the final boss is sealed until 5 sigils (one per lobe boss or arena).
 - Surge extends low-corridor jumps → it is in LOWPIT's relevant list.
-- Same seed → same world always (full pool). Unlocks only filter which random seeds "New run" offers.
+- Same seed → same world always. Unlocks widen the pool; "New run" makes seeds that carry the player's pool code.
 - Time units: player speeds are px/frame (`RUN = 132/60`).
 
 ## Status / next
@@ -53,3 +73,7 @@ See the end of this file for the running log.
 
 ## Log
 - Movement + calibration + generator + verifier + walker bot done; browser shell with rectangle art runs.
+- Combat, enemies/bosses from parts, fight bot (597/600 fights), whole-run bot (118/120 runs won, ~8.6 min of bot play).
+  verify 150 seeds full proofs: 144 clean; six one-off failures to chase (V11 V19 V24 V62 V118 V124, see `out/verify150.log`).
+- Work split into tracks (git worktrees, merged into main): world proof + biome features + variety; audio; UI shell
+  (screens, HUD, map, settings, save, playtest tools, unlocks); main: combat tuning + renderer/art.
