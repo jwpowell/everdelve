@@ -59,8 +59,12 @@ const COIL_V = 470 * F;
 const KICK_VY = 310 * F, KICK_VX = 175 * F, KICK_LOCK = 9;
 const CLIMB = 75 * F, WSLIDE = 70 * F, MANTLE = 205 * F;
 const GLIDE_FALL = 55 * F, UPDRAFT_V = 150 * F, UPDRAFT_ACC = 1900 * FF;
-const BOUNCE_LO = 380 * F, BOUNCE_HI = 475 * F;
-const SWIM_V = 170 * F, WATER_FALL = 80 * F;
+export const BOUNCE_LO = 380 * F; const BOUNCE_HI = 475 * F;
+/** how fast a belt carries whatever stands on it */
+export const BELT_V = 50 * F;
+const SWIM_V = 170 * F;
+/** in water: how fast anything sinks, and what is left of its weight and of its speed */
+export const WATER_FALL = 80 * F, WATER_GRAV = 0.3, WATER_SLOW = 0.8;
 
 const M = (id: number) => 1 << id;
 const M_SKYHOP = M(AB.SKYHOP), M_DRIFT = M(AB.DRIFT), M_PLUNGE = M(AB.PLUNGE), M_SLIDE = M(AB.SLIDE), M_COIL = M(AB.COIL),
@@ -489,7 +493,7 @@ export function stepPlayer(p: Player, inp: number, env: Env, ev: PEvent[] | null
     p.vx = 0;
   } else {
     let max = p.crouch ? CRAWL : RUN;
-    if (p.water) max *= 0.8;
+    if (p.water) max *= WATER_SLOW;
     if (p.glide) max *= 1.2;
     let target = dir * max;
     if (!p.water) {
@@ -562,7 +566,7 @@ export function stepPlayer(p: Player, inp: number, env: Env, ev: PEvent[] | null
     let ga = p.vy * g < 0 && jumpHeld && p.varj ? GUP : GDOWN;
     if (jumpHeld && Math.abs(p.vy) < HANG_V) ga *= 0.55;
     ga *= gs;
-    if (p.water) ga *= 0.3;
+    if (p.water) ga *= WATER_GRAV;
     p.vy += ga * g;
     let maxFall = MAXFALL;
     p.glide = 0;
@@ -580,7 +584,7 @@ export function stepPlayer(p: Player, inp: number, env: Env, ev: PEvent[] | null
   // ---- move ----
   const wasGround = p.ground || blinkFromGround; // (a blink along the floor is not a landing)
   const vxBefore = p.vx;
-  const hx = moveX(p, env, p.vx + p.belt * (50 * F), !p.ground || p.dashT > 0);
+  const hx = moveX(p, env, p.vx + p.belt * BELT_V, !p.ground || p.dashT > 0);
   if (hx !== 0) {
     if (p.ram && Math.abs(vxBefore) >= RAM_BONK) {
       p.ram = 0; p.vx = -hx * 90 * F; p.vy = -120 * F * g; p.stun = 14; p.ground = 0; p.coy = 0;

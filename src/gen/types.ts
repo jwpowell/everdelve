@@ -50,7 +50,7 @@ export interface RoomDef {
   cls: string; // N | L | W
   wind: number; // px/s, signed
   zone: number;
-  role: string; // start hub bend approach shrine test boss arena reward threshold cache final gauntlet
+  role: string; // start hub bend approach shrine test boss arena reward threshold cache final gauntlet spur (a dead end that leads to a cache); shown as text only: nothing may depend on it outside gen
   t: Uint8Array;
   doors: DoorDef[];
   gate: GateInst | null;

@@ -2,11 +2,12 @@
 // terrain, backdrop.ts for what lies behind it, actors.ts for everything that moves, fx.ts for effects.
 // The interface (HUD, map, screens) is drawn afterwards by the game shell, on the same canvas.
 import { Run } from '../sim/run';
-import { T, AB, OPAQUE_T } from '../core/consts';
+import { T, AB, OPAQUE_T, SOLID_T } from '../core/consts';
 import { RoomDef } from '../gen/types';
 import { BIOMES } from '../gen/biomes';
 import { SKINS, Skin, C, rgba, glow, poly, h2 } from './palette';
 import { roomDepth, drawChunk, drawAnims, Anim } from './tiles';
+import { Lamp, placeLamps, paintLamps, paintGlow } from './lamps';
 import { Backdrop } from './backdrop';
 import { Fx } from './fx';
 import { newScarf, stepScarf, drawPlayer, drawFoe, drawBoss, drawPlayerShots, drawEnemyShots, drawBeams, drawHaz, drawPickup, heart, pickupNow } from './actors';
@@ -34,6 +35,7 @@ export class Renderer {
   private px = 0; private py = 0; private prevRoom = -1;
   private chunks = new Map<string, Chunk>();
   private depth = new Map<number, Uint8Array>();
+  private lamps = new Map<number, Lamp[]>();
   private backs = new Map<number, Backdrop>();
   private scarf = newScarf();
   private motes: Mote[] = [];
@@ -49,7 +51,7 @@ export class Renderer {
     for (let i = 0; i < 44; i++) this.motes.push({ x: h2(i, 1) * 512, y: h2(i, 2) * 288, s: 0.4 + h2(i, 3) * 0.6, p: h2(i, 4) * 6.283 });
   }
   setOptions(o: { shake: boolean; flashes: boolean }): void { this.opts.shake = o.shake; this.opts.flashes = o.flashes; }
-  setRun(run: Run): void { this.run = run; this.lastFrame = -1; this.chunks.clear(); this.depth.clear(); this.prevRoom = -1; this.fx.clear(); stepScarf(this.scarf, run.player, true); }
+  setRun(run: Run): void { this.run = run; this.lastFrame = -1; this.chunks.clear(); this.depth.clear(); this.lamps.clear(); this.prevRoom = -1; this.fx.clear(); stepScarf(this.scarf, run.player, true); }
   resize(): void {
     // Drawn at the screen's own resolution up to 1080p; beyond that the picture is scaled up by the browser
     // (4K would cost four times the fill and hundreds of megabytes of cached terrain for no visible gain).
@@ -80,7 +82,7 @@ export class Renderer {
     else stepScarf(this.scarf, run.player, false);
     this.followCamera();
   }
-  invalidate(room: number): void { for (const k of [...this.chunks.keys()]) if (k.startsWith(room + ':')) this.chunks.delete(k); }
+  invalidate(room: number): void { this.lamps.delete(room); for (const k of [...this.chunks.keys()]) if (k.startsWith(room + ':')) this.chunks.delete(k); }
   private target(): [number, number] {
     const run = this.run!, r = run.room, p = run.player;
     const tx = Math.max(0, Math.min(r.w * 16 - 512, p.x - 256 + p.face * 24));
@@ -103,7 +105,12 @@ export class Renderer {
     const t = this.run!.env.t;
     let d = this.depth.get(r.id);
     if (!d) { d = roomDepth(t, r.w, r.h); this.depth.set(r.id, d); }
+    const dark = BIOMES[r.biome].dark, x0 = cx * 512, y0 = cy * 288, k = this.ts / 16;
+    let lamps = this.lamps.get(r.id);
+    if (!lamps) { lamps = placeLamps(r, t, dark, skin.key === 'umbra'); this.lamps.set(r.id, lamps); }
+    g.setTransform(k, 0, 0, k, -x0 * k, -y0 * k); paintLamps(g, lamps, skin, x0, y0, 512, 288); g.setTransform(1, 0, 0, 1, 0, 0);
     const anims = drawChunk(g, t, r.w, r.h, d, cx * 32, cy * 18, skin, this.ts, r.seedN & 0xffff, r.wind);
+    g.setTransform(k, 0, 0, k, -x0 * k, -y0 * k); paintGlow(g, lamps, skin, x0, y0, 512, 288, dark); g.setTransform(1, 0, 0, 1, 0, 0);
     ch = { c, anims };
     this.chunks.set(key, ch);
     if (this.chunks.size > 8) { for (const k of this.chunks.keys()) { if (!k.startsWith(r.id + ':')) { this.chunks.delete(k); break; } } }
@@ -193,7 +200,10 @@ export class Renderer {
         const above = w.y > 0 ? run.env.t[(w.y - 1) * r.w + w.x + k] : T.SOLID;
         if (above === T.WATER || above === T.SOLID) continue;
         const wx = (w.x + k) * 16, wy = w.y * 16;
-        g.fillStyle = rgba(C.waterTop, 0.75); g.fillRect(wx, wy + Math.sin(time * 0.07 + (w.x + k) * 0.9) * 0.8, 16, 1.3);
+        // one unbroken line from bank to bank
+        g.strokeStyle = rgba(C.waterTop, 0.75); g.lineWidth = 1.3; g.beginPath();
+        for (let q = 0; q <= 4; q++) { const sx = wx + q * 4, sy = wy + 0.9 + Math.sin(time * 0.07 + sx * 0.056) * 0.8; if (q) g.lineTo(sx, sy); else g.moveTo(sx, sy); }
+        g.stroke();
         g.fillStyle = rgba(C.waterTop, 0.25); g.fillRect(wx + 3 + Math.sin(time * 0.05 + k) * 2, wy + 3, 7, 0.8);
       }
     }
@@ -298,7 +308,11 @@ export class Renderer {
     const p = run.player;
     light(p.x, p.y, 104);
     for (const a of this.liveAnims) for (const w of a) if (w.v === T.SPIKE || w.v === T.RIFT) for (let i = 0; i < w.n; i += 2) light((w.x + i) * 16 + 12, w.y * 16 + 8, 26, 0.75);
-    if (r.lights.length) for (const l of r.lights) light(l.x, l.y, l.r, 0.9);
+    // (the pools fade toward their rims, so they are drawn a little wider than the radius the generator counts on)
+    if (r.lights.length) { 
+      for (const l of r.lights) if (!SOLID_T[run.env.t[Math.floor(l.y / 16) * r.w + Math.floor(l.x / 16)]]) light(l.x, l.y, l.r * 1.25, 0.9); // (one inside the rock shines from its lamp instead)
+      for (const l of this.lamps.get(r.id) ?? []) light(l.x, l.y, l.r * 1.25, 0.9);
+    }
     else { // no placed lights: at least show the ways out
       for (const c of r.doorCells) light((c % r.w) * 16 + 8, Math.floor(c / r.w) * 16, 44, 0.8);
     }

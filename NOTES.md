@@ -18,7 +18,7 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   - `mapdump.ts world SEED [scale] | sheet N | room SEED ids` — PNGs in `out/`.
   - `shot.ts name [seed] [js] [w] [h]` — screenshot of the real game in headless Chrome (`window.everdelve`).
   - `preview.ts name:"params" ...` — screenshots of the renderer alone (`src/render/preview.ts`): `seed=F0&room=24&frames=300`
-    (room by id, or `boss`, `boss:1`, `arena`, `final`, `shrine`, `biome:forge`; the fight bot plays `frames` first), and
+    (add `x=20&y=14` to stand on that tile; room by id, or `boss`, `boss:1`, `arena`, `final`, `shrine`, `biome:forge`; the fight bot plays `frames` first), and
     sheets: `sheet=foes | bosses | tiles | player | pickups`. Also reports the draw cost per frame.
   - `stress.ts [--quick]` — every weapon with every modifier set (1–3): crashes, time against a plain Needle, lost fights,
     sim cost with the trigger held. Writes `out/stress.json`.
@@ -28,7 +28,9 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   - `uicheck.ts`, `uishots.ts` — the interface check (real key presses against the built page) and its screenshots.
   - `audiocheck.ts` (renders and measures every sound and music scene), `audiopage.ts` (the engine inside the built page:
     unlocking, scenes, voice ceiling, pause; build first). `pagefps.ts ... --audio` paces frames with the sound playing.
-  - `preview.ts f:"seed=F0&fps=900" [--gpu] [--size=WxH]` — frame pacing of the renderer on real animation frames.
+  - `foefeat.ts N [prefix] [--as=hop|crawl]` — every enemy placed among springcaps, water or belts, run for a minute: stuck, in a wall, jittering?
+  - `preview.ts f:"seed=F0&fps=900" [--gpu] [--size=WxH]` — frame pacing of the renderer on real animation frames
+    (every arena in turn, or only the room given with `room=`).
 - **Memory**: `run.mjs` runs every tool in its own systemd scope with a memory cap (`EVERDELVE_MEM`, default 24G, 0 = off) and
   `tools/pool.ts` sizes the worker pool by memory (`mb` per worker; `EVERDELVE_THREADS`, `EVERDELVE_BUDGET_MB`). A runaway job
   once took the whole terminal session down (56 GB); never launch a wide job without the cap, and measure one instance first.
@@ -63,7 +65,8 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
 - `src/render` — all art, generated in code. `palette.ts` (six biome skins + the global colour rules), `tiles.ts` (terrain
   into cached chunk canvases; obstacle tiles look the same in every biome), `backdrop.ts` (parallax silhouettes per biome),
   `actors.ts` (player, enemies and bosses drawn part by part from the same data the sim uses, shots, telegraphs, pickups),
-  `fx.ts` (particles/shake/flash from sim events), `renderer.ts` (camera, passes, water, darkness for the dark biome).
+  `lamps.ts` (a visible fixture for every `RoomDef.lights` entry, fixed to rock near it and painted into the chunks; crystals in the
+  dark biome), `fx.ts` (particles/shake/flash from sim events), `renderer.ts` (camera, passes, water, darkness for the dark biome).
   Colour rules: hot red/magenta = hurts; red-orange eye = enemy; cyan/white = you, your shots, ability shrines;
   gold = loot; green = health; terrain and backdrop stay dark and muted. `Renderer.opts` = `{ shake, flashes }`.
 
@@ -92,6 +95,9 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   that ability breaks; the final boss is sealed until 5 sigils (one per lobe boss or arena).
 - Surge extends low-corridor jumps → it is in LOWPIT's relevant list.
 - Same seed → same world always. Unlocks widen the pool; "New run" makes seeds that carry the player's pool code.
+- Enemies obey the biome tiles like the player: a belt carries whoever stands on it (a walker against it keeps 0.2 px/frame of
+  headway), a springcap flings a springer, water slows and floats. They never leave through a doorway, a walker with no room to
+  pace stands still, a springer drops through ledges above its own floor. `tools/foefeat.ts` hunts for stuck ones.
 - Time units: player speeds are px/frame (`RUN = 132/60`).
 
 ## Status / next

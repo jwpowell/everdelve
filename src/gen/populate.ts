@@ -101,10 +101,12 @@ export function populate(rooms: RoomDef[], abilities: number[], zoneBiome: numbe
     const n = z === 0 ? 2 : z === 6 ? 2 : 3;
     const ids: number[] = [];
     const local = new Set<number>(used);
-    for (let i = 0; i < n; i++) {
-      const f = makeFoe(rng.fork(`foe${z}.${i}`), bestiary.length, zoneBiome[z], z, local, z === 0 || (z === 1 && i === 0), pool.parts);
+    for (let i = 0, again = 0; i < n; i++) {
+      // (a second try needs a stream of its own: the same one would draw the same enemy for ever)
+      const f = makeFoe(rng.fork(`foe${z}.${i}${again ? '.' + again : ''}`), bestiary.length, zoneBiome[z], z, local, z === 0 || (z === 1 && i === 0), pool.parts);
       // one mover of each kind per zone keeps a zone's enemies distinct from each other
-      if (ids.some(j => bestiary[j].move === f.move && bestiary[j].atk === f.atk)) { i--; continue; }
+      if (again < 50 && ids.some(j => bestiary[j].move === f.move && bestiary[j].atk === f.atk)) { i--; again++; continue; }
+      again = 0;
       used.add(f.move * 16 + f.atk);
       bestiary.push(f); ids.push(f.id);
     }
