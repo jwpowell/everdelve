@@ -7,6 +7,7 @@
 //   defence  what stops you (a plate in front, a shell that opens to attack, a twin inside, a ward bubble)
 import { RNG } from '../core/rng';
 import { AB } from '../core/consts';
+import { sin, cos } from '../core/trig';
 
 export const BODY = { ORB: 0, BLOCK: 1, WEDGE: 2, SLAB: 3, SPIRE: 4 } as const;
 export const MOVE = { ANCHOR: 0, CRAWL: 1, HOP: 2, FLOAT: 3, DART: 4, CEIL: 5 } as const;
@@ -181,7 +182,7 @@ export function makeBoss(rng: RNG, id: number, zone: number, biome: number, abil
     if (arrangement === 0) return [s * (hw + 6), 0];
     if (arrangement === 1) return [s * hw * 0.8, -hh - 6];
     if (arrangement === 2) return [s * hw * 0.8, hh + 6];
-    const a = (i / n) * Math.PI * 2 + 0.6; return [Math.cos(a) * (hw + 8), Math.sin(a) * (hh + 8)];
+    const a = (i / n) * Math.PI * 2 + 0.6; return [cos(a) * (hw + 8), sin(a) * (hh + 8)];
   };
   const style = rng.int(0, 2); // 0 shed and replace, 1 unfold more, 2 rearrange
   const phases: PhaseDef[] = [];

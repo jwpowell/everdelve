@@ -4,6 +4,7 @@
 // The whole simulation state is compared after every single step, to the last bit (tools/statehash.ts), so a page that
 // strays and happens to end in the same place does not pass; the first frame that differs is named, with its values.
 // The inputs are also replayed here in Node first: if that differs, it was the bot's look-ahead that touched the run.
+// Before any of it, the source is searched for Math functions whose last digit is the engine's own choice (src/core/trig.ts).
 // Screenshots are taken along the way (out/run-SEED-NN.png), fights included.
 //   node run.mjs tools/fullrun.ts [SEED ...] [--shots=10] [--size=1280x720]
 import { generateWorld } from '../src/gen/worldgen';
@@ -11,7 +12,7 @@ import { newRun, stepRun } from '../src/sim/run';
 import { autoplay } from '../src/bot/autoplay';
 import { withPage, sleep } from './shot';
 import { makeStateHash, listDiff } from './statehash';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 
 const args = process.argv.slice(2);
 const flag = (k: string, d: string) => (args.find(a => a.startsWith(`--${k}=`)) ?? `--${k}=${d}`).slice(k.length + 3);
@@ -21,6 +22,10 @@ const nShots = +flag('shots', '10');
 const [W, H] = flag('size', '1280x720').split('x').map(Number);
 mkdirSync('out', { recursive: true });
 let failed = 0;
+for (const dir of ['src/core', 'src/sim', 'src/gen']) for (const file of readdirSync(dir)) if (file.endsWith('.ts')) readFileSync(`${dir}/${file}`, 'utf8').split('\n').forEach((line, i) => {
+  const m = /\bMath\.(a?(sin|cos|tan)h?|atan2|hypot|pow|exp|expm1|log|log2|log10|log1p|cbrt|random)\b/.exec(line.replace(/\/\/.*/, ''));
+  if (m) { failed++; console.log(`${dir}/${file}:${i + 1}: ${m[0]} differs between engines (or runs): use src/core/trig.ts`); }
+});
 const S = makeStateHash();
 const listed = (d: string[]) => `${d.length} values differ:\n` + d.slice(0, 12).map(x => '    ' + x).join('\n');
 
@@ -86,5 +91,5 @@ for (const seed of seeds) {
   });
   if (!ok) failed++;
 }
-console.log(failed ? `${failed} of ${seeds.length} FAILED` : `all ${seeds.length} runs finished in the real build`);
+console.log(failed ? `${failed} FAILED (${seeds.length} seeds)` : `all ${seeds.length} runs finished in the real build`);
 process.exitCode = failed ? 1 : 0;

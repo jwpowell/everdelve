@@ -34,8 +34,8 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
     sim cost with the trigger held (average from the clock around blocks of 60 steps, worst single step timed on its own).
     Writes `out/stress.json`.
   - `fullrun.ts SEED...` — the bot plays the seed in Node, its inputs are replayed in the built page (`Everdelve.html`,
-    headless Chrome) through the page's own step function; passes only if the page ends frame-for-frame where the bot did
-    and shows the victory screen. Screenshots along the way in `out/run-SEED-NN.png`. (Run `node build.mjs` first.)
+    headless Chrome) through the page's own step function; passes only if the whole state agrees to the last bit after every
+    step (`statehash.ts`; the first frame and value that differ are printed), the worlds are equal and the victory screen shows. Screenshots along the way in `out/run-SEED-NN.png`. (Run `node build.mjs` first.)
   - `uicheck.ts`, `uishots.ts` — the interface check (real key presses against the built page) and its screenshots.
   - `audiocheck.ts` (renders and measures every sound and music scene), `audiopage.ts` (the engine inside the built page:
     unlocking, scenes, voice ceiling, pause; build first). `pagefps.ts ... --audio` paces frames with the sound playing.
@@ -51,7 +51,7 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   once took the whole terminal session down (56 GB); never launch a wide job without the cap, and measure one instance first.
 
 ## Architecture
-- `src/core` — consts (tiles, abilities, input bits), integer RNG.
+- `src/core` — consts (tiles, abilities, input bits), integer RNG, `trig.ts` (sin, cos, atan2, hypot with the same bits everywhere).
 - `src/sim/player.ts` — movement controller (pure, 60 Hz, px/frame units). `src/sim/run.ts` — run state, room changes,
   hatches/shutters, hazards/respawn, pickups, save/load. No browser APIs in `sim`, `gen`, `bot`.
 - `src/gen` — world generator:
@@ -145,6 +145,9 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
 - Bosses: every third action is a sweep keyed to the lobe's ability (over/through/under/above/floor) or armour that only
   that ability breaks; the final boss is sealed until 5 sigils (one per lobe boss or arena).
 - Surge extends low-corridor jumps → it is in LOWPIT's relevant list.
+- Node and the page must run the same simulation to the last bit. `Math.sin/cos/atan2/hypot/pow/exp/log` differ in the last digit
+  between engines (Node 24 and Chrome 159 do), and one such bit grows into another run: `src/sim` and `src/gen` use `src/core/trig.ts`,
+  never those. Nothing outside `src/sim` writes run state or draws from `run.rs`. `fullrun.ts` checks both.
 - Same seed → same world always. Unlocks widen the pool; "New run" makes seeds that carry the player's pool code.
 - Enemies obey the biome tiles like the player: a belt carries whoever stands on it (a walker against it keeps 0.2 px/frame of
   headway), a springcap flings a springer, water slows and floats. They never leave through a doorway, a walker with no room to
