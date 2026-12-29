@@ -5,6 +5,7 @@
 // impassable without each required one, and free to return through once its hatch is open.
 import { generateWorld } from '../src/gen/worldgen';
 import { WorldDef } from '../src/gen/types';
+import { fightRoom } from './fightroom';
 import { hashStr, mix } from '../src/core/rng';
 import { ABILITIES, T } from '../src/core/consts';
 import { BIOMES, PLAYER_GLOW } from '../src/gen/biomes';
@@ -174,6 +175,9 @@ function check(seed: string, quick: boolean): Out {
       if (g) { const m = mouthCells(r, g); const [ax, ay] = cellXY(m.near), [bx, by] = cellXY(m.far); const n = Math.ceil(Math.hypot(bx - ax, by - ay) / 16); for (let k = 0; k <= n; k++) if (!litAt(ax + ((bx - ax) * k) / n, ay + ((by - ay) * k) / n, PLAYER_GLOW)) { fails.push(`room ${r.id}: obstacle not lit through`); break; } }
     }
   }
+
+  // ---- fight rooms: something to fight, and a way out of what the boss does ----
+  for (const r of w.rooms) if (r.arena) for (const f of fightRoom(w, r)) fails.push(`room ${r.id}: ${f}`);
 
   // ---- physics ----
   for (const r of w.rooms) {
