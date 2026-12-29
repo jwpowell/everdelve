@@ -89,6 +89,7 @@ export function makeFoe(rng: RNG, id: number, biome: number, tier: number, avoid
     if (move === MOVE.DART) w[1] = 0;
     def = wpick(rng, w);
   }
+  if (def === DEF.SHELL && trig === TRIG.HURT) trig = TRIG.SIGHT; // a shell only opens to attack, so it must attack unprovoked
   const body = move === MOVE.ANCHOR ? rng.pick([BODY.BLOCK, BODY.SPIRE, BODY.SLAB]) : move === MOVE.FLOAT ? rng.pick([BODY.ORB, BODY.SLAB, BODY.BLOCK]) : move === MOVE.DART ? rng.pick([BODY.WEDGE, BODY.ORB])
     : move === MOVE.HOP ? rng.pick([BODY.ORB, BODY.BLOCK, BODY.SPIRE]) : rng.pick([BODY.BLOCK, BODY.WEDGE, BODY.SLAB, BODY.ORB]);
   const big = !plain && rng.chance(0.25) ? 1.3 : 1;

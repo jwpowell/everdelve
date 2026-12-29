@@ -1,0 +1,209 @@
+// Fill a finished world with things to fight and things to find: the run's bestiary and bosses,
+// where enemies stand, what the caches hold, and what each arena needs for its boss.
+import { RNG } from '../core/rng';
+import { T, SOLID_T, AB } from '../core/consts';
+import { RoomDef, SpawnDef, SIDE } from './types';
+import { BIOMES } from './biomes';
+import { FoeType, BossDef, makeFoe, makeBoss, MOVE, ATK, SWEEP } from '../sim/foes';
+import { WEAPONS, MODS } from '../sim/arms';
+
+export interface Populated { bestiary: FoeType[]; bosses: BossDef[]; zoneFoes: number[][]; startWeapon: number; coresNeeded: number; nPickups: number; }
+
+const NO_FOES = new Set(['start', 'shrine']);
+
+function free(r: RoomDef, x: number, y: number, hw: number, hh: number): boolean {
+  const x0 = Math.floor((x - hw) / 16), x1 = Math.floor((x + hw - 0.01) / 16), y0 = Math.floor((y - hh) / 16), y1 = Math.floor((y + hh - 0.01) / 16);
+  if (x0 < 1 || y0 < 1 || x1 >= r.w - 1 || y1 >= r.h - 1) return false;
+  for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) if (r.t[ty * r.w + tx] !== T.EMPTY) return false;
+  return true;
+}
+
+/** Columns where an enemy may stand: clear of doors, of the obstacle and of the room's feature. */
+function columns(r: RoomDef): number[] {
+  const ok: number[] = [];
+  for (let x = 3; x < r.w - 3; x++) {
+    const gy = r.ground[x];
+    if (!(gy > 3) || gy >= r.h) continue;
+    if (r.t[gy * r.w + x] !== T.SOLID || r.t[(gy - 1) * r.w + x] !== T.EMPTY || r.t[(gy - 2) * r.w + x] !== T.EMPTY) continue;
+    if (r.t[gy * r.w + x - 1] !== T.SOLID || r.t[gy * r.w + x + 1] !== T.SOLID) continue; // not on a lip
+    let bad = false;
+    for (const d of r.doors) {
+      if (d.side === SIDE.L && x < 9 && Math.abs(gy - d.pos) < 6) bad = true;
+      if (d.side === SIDE.R && x > r.w - 10 && Math.abs(gy - d.pos) < 6) bad = true;
+      if (d.side >= 2 && x > d.pos - 4 && x < d.pos + 8) bad = true;
+    }
+    if (r.gate && x > r.gate.ox - 7 && x < r.gate.ox + r.gate.stamp.w + 6) bad = true;
+    if (r.feature && Math.abs(x * 16 + 8 - r.spot.x) < 88) bad = true;
+    for (const pl of r.plates) if (Math.abs(pl.x - x) < 4) bad = true;
+    if (!bad) ok.push(x);
+  }
+  return ok;
+}
+
+function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false): SpawnDef | null {
+  const gy = r.ground[x];
+  const px = x * 16 + 8;
+  // how much headroom is there?
+  let cy = gy - 1;
+  while (cy > 0 && r.t[cy * r.w + x] === T.EMPTY) cy--;
+  const room = gy - 1 - cy; // empty tiles above the floor
+  const ceilSolid = SOLID_T[r.t[cy * r.w + x]] === 1 && r.t[cy * r.w + x] === T.SOLID;
+  // (arena fights must be winnable with any weapon, so nothing there sits out of reach on the ceiling)
+  switch (floorOnly && (ft.move === MOVE.CEIL || ft.move === MOVE.ANCHOR) ? MOVE.CRAWL : ft.move) {
+    case MOVE.CEIL: {
+      if (!ceilSolid || room < 4 || room > 12) return null;
+      const y = (cy + 1) * 16 + ft.hh;
+      return free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: -1, wave: 0 } : null;
+    }
+    case MOVE.ANCHOR: {
+      if (ceilSolid && room >= 5 && room <= 10 && rng.chance(0.4)) { const y = (cy + 1) * 16 + ft.hh; if (free(r, px, y, ft.hw, ft.hh)) return { x: px, y, enemy: ft.id, up: -1, wave: 0 }; }
+      const y = gy * 16 - ft.hh;
+      return free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
+    }
+    case MOVE.FLOAT: case MOVE.DART: {
+      if (room < 5) return null;
+      const lift = Math.min(room - 2, rng.int(3, 5));
+      const y = gy * 16 - lift * 16;
+      return free(r, px, y, ft.hw + 2, ft.hh + 2) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
+    }
+    default: {
+      const y = gy * 16 - ft.hh;
+      return free(r, px, y, ft.hw, ft.hh) ? { x: px, y, enemy: ft.id, up: 1, wave: 0 } : null;
+    }
+  }
+}
+
+export function populate(rooms: RoomDef[], abilities: number[], zoneBiome: number[], finalRoom: number, nPickups0: number, rng: RNG): Populated {
+  // ---- who lives where ----
+  const bestiary: FoeType[] = [];
+  const zoneFoes: number[][] = [];
+  const used = new Set<number>();
+  for (let z = 0; z <= 6; z++) {
+    const n = z === 0 ? 2 : z === 6 ? 2 : 3;
+    const ids: number[] = [];
+    const local = new Set<number>(used);
+    for (let i = 0; i < n; i++) {
+      const f = makeFoe(rng.fork(`foe${z}.${i}`), bestiary.length, zoneBiome[z], z, local, z === 0 || (z === 1 && i === 0));
+      // one mover of each kind per zone keeps a zone's enemies distinct from each other
+      if (ids.some(j => bestiary[j].move === f.move && bestiary[j].atk === f.atk)) { i--; continue; }
+      used.add(f.move * 16 + f.atk);
+      bestiary.push(f); ids.push(f.id);
+    }
+    zoneFoes.push(ids);
+  }
+  // the last stretch brings back the worst of what came before
+  zoneFoes[6].push(...zoneFoes[5].slice(0, 2), zoneFoes[4][0]);
+
+  // ---- bosses ----
+  const bosses: BossDef[] = [];
+  const addBoss = (bd: BossDef): number => {
+    const foe: FoeType = { id: bestiary.length, name: bd.name, biome: bd.biome, tier: bd.zone, body: 1, move: MOVE.ANCHOR, atk: ATK.NONE, trig: 0, def: 0, hw: bd.hw, hh: bd.hh, hp: bd.hp, speed: 1, seed: bd.seed, boss: bd.id };
+    bestiary.push(foe); bd.foe = foe.id; bosses.push(bd);
+    return foe.id;
+  };
+
+  let gid = nPickups0;
+  const startWeapon = rng.fork('w0').int(0, WEAPONS.length - 1);
+  // loot order: every run sees a different handful of weapons and modifiers
+  const lr = rng.fork('loot');
+  const weaponPool = lr.shuffle(WEAPONS.map((_, i) => i).filter(i => i !== startWeapon));
+  const modPool = lr.shuffle(MODS.map((_, i) => i));
+  let wi = 0, mi = 0;
+  const nextWeapon = () => weaponPool[wi++ % weaponPool.length];
+  const nextMod = () => modPool[mi++ % modPool.length];
+
+  let cacheN = 0;
+  const cachePlan = ['mod', 'weapon', 'maxhp', 'mod', 'mod', 'weapon', 'maxhp', 'mod'];
+  for (const r of rooms) {
+    const rr = rng.fork('pop' + r.id);
+    // ---- treasure ----
+    for (const pk of r.pickups) {
+      if (pk.kind !== 'cache') continue;
+      const what = cachePlan[cacheN++ % cachePlan.length];
+      pk.kind = what; pk.id = what === 'mod' ? nextMod() : what === 'weapon' ? nextWeapon() : 0;
+    }
+    if (r.feature === 'start') {
+      // a second weapon lies beside the start, so the first choice of the run is made at once
+      const gx = Math.floor(r.spot.x / 16), gy = Math.floor(r.spot.y / 16);
+      for (const dx of [4, -4, 5, -5, 6, -6]) {
+        const x = gx + dx;
+        if (x < 3 || x >= r.w - 3 || r.ground[x] !== gy || r.t[(gy - 1) * r.w + x] !== T.EMPTY || r.t[gy * r.w + x] !== T.SOLID) continue;
+        r.pickups.push({ gid: gid++, kind: 'weapon', id: nextWeapon(), x: x * 16 + 8, y: gy * 16 - 14 });
+        break;
+      }
+    }
+    if (r.feature === 'boss' || r.feature === 'arena') {
+      r.pickups.push({ gid: gid++, kind: 'core', id: r.zone, x: r.spot.x, y: r.spot.y - 14, after: true });
+      const side = r.spot.x > r.w * 8 ? -1 : 1;
+      r.pickups.push({ gid: gid++, kind: r.feature === 'boss' ? 'mod' : 'maxhp', id: r.feature === 'boss' ? nextMod() : 0, x: r.spot.x + side * 48, y: r.spot.y - 14, after: true });
+    }
+
+    // ---- enemies ----
+    r.spawns = [];
+    if (NO_FOES.has(r.feature) || r.role === 'start') continue;
+    const types = zoneFoes[r.zone].map(i => bestiary[i]);
+    const lowGrav = BIOMES[r.biome].cls === 'L';
+    if (r.feature === 'boss' || r.feature === 'final') {
+      const final = r.feature === 'final';
+      const ability = final ? abilities[abilities.length - 1] : abilities[r.zone - 1];
+      const bd = makeBoss(rr.fork('boss'), bosses.length, r.zone, r.biome, ability, lowGrav, final, abilities.slice().reverse());
+      const foe = addBoss(bd);
+      r.boss = bd.id;
+      r.spawns.push({ x: r.spot.x, y: r.spot.y - 70, enemy: foe, up: 1, wave: 0 });
+      // what the arena must offer for the boss's ability attack
+      const floorRow = Math.floor(r.spot.y / 16);
+      const needs = (a: number) => bd.sweeps.some(s => s.ability === a);
+      if (needs(AB.TETHER)) {
+        // rings to hang from
+        for (const fx of [0.22, 0.5, 0.78]) r.anchors.push(Math.round(r.w * 16 * fx), (floorRow - 7) * 16);
+      }
+      if (needs(AB.BURROW)) {
+        // beds of soil to dive into
+        for (const fx of [0.2, 0.5, 0.8]) {
+          const cx = Math.round(r.w * fx);
+          for (let x = cx - 3; x <= cx + 3; x++) for (let y = floorRow; y <= floorRow + 1; y++) {
+            if (x < 2 || x >= r.w - 2 || y >= r.h - 1) continue;
+            if (r.t[y * r.w + x] === T.SOLID && r.t[(y + 1) * r.w + x] === T.SOLID && r.t[y * r.w + x - 1] !== T.EMPTY && r.t[y * r.w + x + 1] !== T.EMPTY) r.t[y * r.w + x] = T.SOIL;
+          }
+        }
+      }
+      void SWEEP;
+      continue;
+    }
+    if (r.feature === 'arena') {
+      // two waves across the floor and the air above it; nothing that belongs on a ceiling
+      const cols = columns(r);
+      let ok = types.filter(t => t.move !== MOVE.CEIL);
+      if (!ok.length) ok = bestiary.filter(t => t.boss < 0 && t.tier <= r.zone && t.tier >= r.zone - 1 && t.move !== MOVE.CEIL);
+      if (cols.length) for (let wave = 1; wave <= 2; wave++) {
+        const n = 2 + wave + (r.zone >= 4 ? 1 : 0);
+        for (let i = 0; i < n; i++) {
+          for (let tries = 0; tries < 12; tries++) {
+            const s = place(r, rr.pick(ok), rr.pick(cols), rr, true);
+            if (!s || r.spawns.some(q => q.wave === wave && Math.abs(q.x - s.x) < 40)) continue;
+            s.wave = wave; r.spawns.push(s); break;
+          }
+        }
+      }
+      continue;
+    }
+    const cols = columns(r);
+    if (!cols.length) continue;
+    const cells = r.cw * r.ch;
+    const dens = r.zone === 0 ? 0.7 : r.gate ? 0.8 : 1.25;
+    let n = Math.round(cells * dens + rr.f() * 0.9 - 0.2);
+    if (r.role === 'cache') n = Math.max(1, n);
+    n = Math.min(n, 2 + cells * 2, 7);
+    for (let i = 0; i < n; i++) {
+      for (let tries = 0; tries < 14; tries++) {
+        const ft = rr.pick(types);
+        const s = place(r, ft, rr.pick(cols), rr);
+        if (!s) continue;
+        if (r.spawns.some(q => Math.abs(q.x - s.x) < 56 && Math.abs(q.y - s.y) < 48)) continue;
+        r.spawns.push(s); break;
+      }
+    }
+  }
+  void finalRoom;
+  return { bestiary, bosses, zoneFoes, startWeapon, coresNeeded: 5, nPickups: gid };
+}

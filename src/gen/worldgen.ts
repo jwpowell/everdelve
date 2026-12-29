@@ -2,6 +2,7 @@
 // Deterministic: the same seed always yields the same world. Attempts that fail a
 // guarantee are discarded and the next attempt (a fixed function of the seed) is tried.
 import { RNG, hashStr, mix, normalizeSeed } from '../core/rng';
+import { populate } from './populate';
 import { T, ABILITIES } from '../core/consts';
 import { planWorld, GenFail, Plan, PRoom } from './layout';
 import { buildRoom, Built } from './interior';
@@ -285,11 +286,13 @@ export function generateWorld(seedInput: string): WorldDef {
       const { rooms, gates, nPickups } = assemble(plan, rng.fork('rooms'));
       const { route, backtrack, routeSecs } = checkAndRoute(plan, rooms, gates);
       const start = rooms[plan.startRoom];
+      const pop = populate(rooms, plan.abilities, plan.zoneBiome, plan.finalRoom, nPickups, rng.fork('populate'));
       return {
         seed, seedN, abilities: plan.abilities, biomes: plan.biomes, rooms, gates,
         startRoom: plan.startRoom, startX: start.spot.x, startY: start.spot.y - 10,
-        route, zoneBiome: plan.zoneBiome, nShutters: plan.nShutters, nPickups, finalRoom: plan.finalRoom,
+        route, zoneBiome: plan.zoneBiome, nShutters: plan.nShutters, nPickups: pop.nPickups, finalRoom: plan.finalRoom,
         style: plan.style, genMs: Date.now() - t0, attempt, backtrack, routeSecs,
+        bestiary: pop.bestiary, bosses: pop.bosses, zoneFoes: pop.zoneFoes, startWeapon: pop.startWeapon, coresNeeded: pop.coresNeeded,
       };
     } catch (e) {
       if (!(e instanceof GenFail)) throw e;

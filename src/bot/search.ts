@@ -182,12 +182,15 @@ export function search(env: Env, starts: Player[], o: SearchOpts): SearchResult 
   const visited = new PairSet();
   const df = guided ? distField(env, goal, starts[0].abil) : null;
 
-  // node store
+  // node store. A player record is some 75 numbers, far too big to keep one per node when a search
+  // runs to millions of nodes, so a node waiting on the frontier holds none: when its turn comes its
+  // state is replayed from its parent's (same inputs, same frames, so the very same state). Records
+  // are kept only for nodes that still have children waiting, and dropped when the last one is taken.
   let cap = 4096, n = 0;
-  let par = new Int32Array(cap), act = new Int32Array(cap), frm = new Int16Array(cap), gc = new Int32Array(cap);
-  const pl: (Player | null)[] = [];
+  let par = new Int32Array(cap), act = new Int32Array(cap), frm = new Int16Array(cap), gc = new Int32Array(cap), kids = new Uint8Array(cap);
+  const pl = new Map<number, Player>();
   // frontier: FIFO queue or binary heap on f
-  const queue: number[] = []; let qh = 0;
+  let qh = 0; // (breadth-first takes nodes in the order they were made, so the queue is just a cursor)
   let heapN = 0; let heapI = new Int32Array(1024), heapF = new Float64Array(1024);
   const hpush = (i: number, f: number) => {
     if (heapN >= heapI.length) { const ni = new Int32Array(heapN * 2); ni.set(heapI); heapI = ni; const nf = new Float64Array(heapN * 2); nf.set(heapF); heapF = nf; }
@@ -217,13 +220,14 @@ export function search(env: Env, starts: Player[], o: SearchOpts): SearchResult 
     const d = df[ty * env.w + tx];
     return d < 0 ? 1e9 : d * 7.2;
   };
-  const addNode = (p: Player, parent: number, a: number, f: number, g: number): number => {
+  const addNode = (parent: number, a: number, f: number, g: number): number => {
     if (n >= cap) {
       cap *= 2;
       const np = new Int32Array(cap); np.set(par); par = np; const na = new Int32Array(cap); na.set(act); act = na;
       const nf = new Int16Array(cap); nf.set(frm); frm = nf; const ng = new Int32Array(cap); ng.set(gc); gc = ng;
+      const nk = new Uint8Array(cap); nk.set(kids); kids = nk;
     }
-    par[n] = parent; act[n] = a; frm[n] = f; gc[n] = g; pl[n] = p;
+    par[n] = parent; act[n] = a; frm[n] = f; gc[n] = g;
     return n++;
   };
   const finish = (last: number): SearchResult => {
@@ -239,15 +243,25 @@ export function search(env: Env, starts: Player[], o: SearchOpts): SearchResult 
   };
 
   for (const s of starts) {
-    if (inRect(s, goal) && (!o.needGround || s.ground) && (!o.upright || s.grav > 0)) { const i = addNode(s, -1, 0, 0, 0); return finish(i); }
+    if (inRect(s, goal) && (!o.needGround || s.ground) && (!o.upright || s.grav > 0)) { const i = addNode(-1, 0, 0, 0); return finish(i); }
     visited.add(keyA(s), keyB(s));
-    const i = addNode(clonePlayer(s), -1, 0, 0, 0);
-    if (guided) hpush(i, hval(s) * weight); else queue.push(i);
+    const i = addNode(-1, 0, 0, 0);
+    pl.set(i, clonePlayer(s));
+    if (guided) hpush(i, hval(s) * weight);
   }
 
-  while (guided ? heapN > 0 : qh < queue.length) {
-    const i = guided ? hpop() : queue[qh++];
-    const p = pl[i]!; pl[i] = null;
+  while (guided ? heapN > 0 : qh < n) {
+    const i = guided ? hpop() : qh++;
+    let p: Player;
+    const pi = par[i];
+    if (pi < 0) { p = pl.get(i)!; pl.delete(i); }
+    else {
+      p = clonePlayer(pl.get(pi)!);
+      const a = act[i];
+      for (let f = frm[i]; f > 0; f--) stepPlayer(p, a, env, null);
+      if (--kids[pi] === 0) pl.delete(pi);
+    }
+    let born = 0;
     const na = genActions(p, env);
     const acts = ACTS.slice(0, na);
     const ka0 = keyA(p), kb0 = keyB(p);
@@ -268,16 +282,18 @@ export function search(env: Env, starts: Player[], o: SearchOpts): SearchResult 
       }
       if (dead) continue;
       const g = gc[i] + frames;
-      if (reached) { const j = addNode(q, i, inp, frames, g); return finish(j); } // (the goal may lie beyond the bounds: a door)
+      if (reached) { const j = addNode(i, inp, frames, g); return finish(j); } // (the goal may lie beyond the bounds: a door)
       if (q.x < bounds.x0 || q.x > bounds.x1 || q.y < bounds.y0 || q.y > bounds.y1) continue;
       if (o.avoid && o.avoid(q)) continue;
       if (!visited.add(keyA(q), keyB(q))) continue;
       let h = 0;
       if (guided) { h = hval(q); if (h >= 1e9) continue; }
-      const j = addNode(q, i, inp, frames, g);
-      if (guided) hpush(j, g + h * weight); else queue.push(j);
+      const j = addNode(i, inp, frames, g);
+      born++;
+      if (guided) hpush(j, g + h * weight);
       if (n >= maxStates) return { ok: false, states: n, capped: true };
     }
+    if (born) { kids[i] = born; pl.set(i, p); }
   }
   return { ok: false, states: n, capped: false };
 }

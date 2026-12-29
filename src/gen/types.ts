@@ -1,4 +1,5 @@
 import type { GateSpec, Stamp } from './gates';
+import type { FoeType, BossDef } from '../sim/foes';
 
 export const SIDE = { L: 0, R: 1, U: 2, D: 3 } as const;
 export const OPP = [1, 0, 3, 2];
@@ -33,9 +34,10 @@ export interface PickupDef {
   kind: string; // ability | weapon | mod | maxhp | heal | core
   id: number; // ability id / weapon or mod index
   x: number; y: number; // px in room
+  after?: boolean; // appears once the room's fight is won
 }
 
-export interface SpawnDef { x: number; y: number; enemy: number; /* index into world.bestiary */ }
+export interface SpawnDef { x: number; y: number; enemy: number; /* index into world.bestiary */ up: number; /* 1 floor, -1 ceiling */ wave: number; /* 0 always there; 1.. arrives in an arena fight */ }
 export interface PropDef { kind: string; x: number; y: number; a: number; b: number; }
 export interface LightDef { x: number; y: number; r: number; c: number; }
 
@@ -93,4 +95,8 @@ export interface WorldDef {
   genMs: number; attempt: number;
   backtrack: number[]; // seconds of already-cleared rooms between each loop's end and the next threshold
   routeSecs: number; // walking time of the intended route with no abilities used for speed
+  bestiary: FoeType[]; bosses: BossDef[];
+  zoneFoes: number[][]; // bestiary ids living in each zone
+  startWeapon: number;
+  coresNeeded: number; // sigils that wake the last boss
 }

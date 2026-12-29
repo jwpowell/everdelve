@@ -1,0 +1,220 @@
+// The fighting half of the test bot. It plays through the same controls as a person:
+// every few frames it tries a handful of short plans on a throwaway copy of the fight
+// (run left, jump, dash through, glide, slam...) and commits to the one that comes out best.
+import { Run, cloneRun, stepRun } from '../sim/run';
+import { IN, AB, T } from '../core/consts';
+import { slotBit, HH, tileAt } from '../sim/player';
+import { Foe, HZ } from '../sim/combat';
+import { SF } from '../sim/arms';
+import { ARMOR, DEF, ATK, TRIG } from '../sim/foes';
+
+interface Policy {
+  name: string;
+  dir: number; // -1 0 1, held throughout (after `turn` frames it stops if turnOnly)
+  stopAt: number; // frame at which the direction is released (999 = never)
+  jumpAt: number; jumpHold: number; // first jump: frame pressed (-1 none), frames held
+  jump2: number; hold2: number; // a second press (air jump, glide, wall kick)
+  pre: number; preN: number; // input held for the first preN frames instead (coil wind-up, run-up)
+  tap: number; tapAt: number; // a one-frame extra input (ability button with its direction)
+  hold: number; // extra bits held throughout (ram, tether, climbing up)
+}
+const P0: Policy = { name: '', dir: 0, stopAt: 999, jumpAt: -1, jumpHold: 0, jump2: -1, hold2: 0, pre: 0, preN: 0, tap: 0, tapAt: 0, hold: 0 };
+const mk = (name: string, o: Partial<Policy>): Policy => ({ ...P0, ...o, name });
+const dbit = (d: number) => (d < 0 ? IN.L : d > 0 ? IN.R : 0);
+
+function target(run: Run): Foe | null {
+  const p = run.player;
+  let best: Foe | null = null, bd = 1e9;
+  for (const f of run.foes) {
+    if (f.hp <= 0 || f.sealed) continue;
+    const d = Math.abs(f.x - p.x) + Math.abs(f.y - p.y) * 1.5 - (f.boss >= 0 ? 400 : 0) - (f.awake ? 60 : 0);
+    if (d < bd) { bd = d; best = f; }
+  }
+  return best;
+}
+
+function policyInput(run: Run, pol: Policy, k: number, tgt: Foe | null, fire: boolean): number {
+  const p = run.player;
+  let inp = 0;
+  if (k < pol.preN) inp = pol.pre;
+  else {
+    const kk = k - pol.preN;
+    if (kk < pol.stopAt) inp |= dbit(pol.dir);
+    inp |= pol.hold;
+    let jumpEdge = false;
+    if (pol.jumpAt >= 0 && kk >= pol.jumpAt && kk < pol.jumpAt + pol.jumpHold) { inp |= IN.JUMP; jumpEdge = kk === pol.jumpAt; }
+    if (pol.jump2 >= 0 && kk >= pol.jump2 && kk < pol.jump2 + pol.hold2) { inp |= IN.JUMP; jumpEdge = jumpEdge || kk === pol.jump2; }
+    if (pol.tap && kk === pol.tapAt) inp |= pol.tap;
+    // standing or drifting without a direction held: tap toward the target now and then so shots go its way
+    if (tgt && !(inp & (IN.L | IN.R)) && !pol.hold && !p.cling && !p.burrow && (k & 7) === 0 && Math.sign(tgt.x - p.x) === -p.face && Math.abs(tgt.x - p.x) > 10) inp |= tgt.x < p.x ? IN.L : IN.R;
+    // aim: of the directions this movement allows, take the one that points best at the target
+    // (never DOWN on a frame that presses JUMP: that would be a Plunge or a drop through a platform)
+    if (tgt && fire && !(inp & (IN.U | IN.D))) {
+      const dx = tgt.x - p.x, dy = tgt.y - p.y, d = Math.hypot(dx, dy) || 1;
+      const held = inp & IN.L ? -1 : inp & IN.R ? 1 : 0, fx = held || p.face;
+      let best = (fx * dx) / d, bit = 0;
+      const up = held ? (held * dx - dy) * 0.7071 / d : -dy / d;
+      if (up > best + 0.05) { best = up; bit = IN.U; }
+      if (!p.ground && !jumpEdge && !p.cling) { const dn = held ? (held * dx + dy) * 0.7071 / d : dy / d; if (dn > best + 0.05) { best = dn; bit = IN.D; } }
+      inp |= bit;
+    }
+  }
+  if (fire) inp |= IN.FIRE;
+  return inp;
+}
+
+function candidates(run: Run, tgt: Foe | null): Policy[] {
+  const p = run.player, ab = p.abil, env = run.env;
+  const has = (a: number) => (ab & (1 << a)) !== 0;
+  const out: Policy[] = [];
+  const toward = tgt ? (Math.sign(tgt.x - p.x) || 1) : p.face;
+  out.push(mk('stay', {}));
+  out.push(mk('turn', { dir: toward, stopAt: 3 }));
+  for (const d of [-1, 1]) {
+    out.push(mk('walk', { dir: d }));
+    out.push(mk('step', { dir: d, stopAt: 14 }));
+    out.push(mk('jump', { dir: d, jumpAt: 0, jumpHold: 22 }));
+    out.push(mk('hop', { dir: d, jumpAt: 0, jumpHold: 6 }));
+    out.push(mk('latejump', { dir: d, jumpAt: 12, jumpHold: 22 }));
+  }
+  out.push(mk('jumpup', { jumpAt: 0, jumpHold: 22 }));
+  if (p.ground && tileAt(env, Math.floor(p.x / 16), Math.floor((p.y + p.grav * (HH + 2)) / 16)) === T.ONEWAY) out.push(mk('drop', { tap: IN.D | IN.JUMP, tapAt: 0 }));
+  out.push(mk('hopup', { jumpAt: 0, jumpHold: 7 }));
+  if (has(AB.SKYHOP)) { for (const d of [-1, 0, 1]) out.push(mk('skyhop', { dir: d, jumpAt: 0, jumpHold: 20, jump2: 22, hold2: 20 })); if (!p.ground && p.airj) for (const d of [-1, 0, 1]) out.push(mk('airjump', { dir: d, jumpAt: 0, jumpHold: 20 })); }
+  if (has(AB.DRIFT)) { for (const d of [-1, 0, 1]) out.push(mk('glide', { dir: d, jumpAt: 0, jumpHold: 18, jump2: 21, hold2: 200 })); if (!p.ground) for (const d of [-1, 0, 1]) out.push(mk('glideOn', { dir: d, jumpAt: 1, jumpHold: 200 })); }
+  if (has(AB.DASH) && p.dashCd === 0) { const b = slotBit(p, AB.DASH); for (const d of [-1, 1]) { out.push(mk('dash', { dir: d, tap: b | dbit(d), tapAt: 0 })); out.push(mk('dashLate', { dir: d, tap: b | dbit(d), tapAt: 8 })); out.push(mk('jumpdash', { dir: d, jumpAt: 0, jumpHold: 22, tap: b | dbit(d), tapAt: 24 })); } }
+  if (has(AB.BLINK) && p.blinkCd === 0) { const b = slotBit(p, AB.BLINK); for (const d of [-1, 1]) { out.push(mk('blink', { dir: d, tap: b | dbit(d), tapAt: 0 })); out.push(mk('blinkLate', { dir: d, tap: b | dbit(d), tapAt: 8 })); } out.push(mk('blinkUp', { tap: b | IN.U, tapAt: 0 })); }
+  if (has(AB.SLIDE) && p.ground) for (const d of [-1, 1]) { out.push(mk('slide', { pre: dbit(d), preN: 4, hold: IN.D, dir: d })); out.push(mk('slideLate', { pre: dbit(d), preN: 14, hold: IN.D, dir: d })); }
+  if (has(AB.SURGE) && p.surgeCd === 0) { const b = slotBit(p, AB.SURGE); for (const d of [-1, 0, 1]) out.push(mk('surge', { dir: d, jumpAt: 0, jumpHold: 16, tap: b, tapAt: 18 })); if (!p.ground && p.surgeOk) out.push(mk('surgeNow', { tap: b, tapAt: 0 })); }
+  if (has(AB.COIL) && p.ground) for (const d of [-1, 0, 1]) out.push(mk('coil', { pre: IN.D, preN: 27, dir: d, jumpAt: 0, jumpHold: 24 }));
+  if (has(AB.PLUNGE) && !p.ground && p.slam === 0) out.push(mk('plunge', { tap: IN.D | IN.JUMP, tapAt: 0 }));
+  if (has(AB.PLUNGE) && tgt) { out.push(mk('jumpPlunge', { dir: toward, jumpAt: 0, jumpHold: 22, tap: IN.D | IN.JUMP, tapAt: 26 })); out.push(mk('jumpPlunge2', { dir: toward, jumpAt: 0, jumpHold: 22, tap: IN.D | IN.JUMP, tapAt: 34 })); }
+  if (has(AB.INVERT) && p.ground && p.flipCd === 0) out.push(mk('flip', { tap: slotBit(p, AB.INVERT), tapAt: 0 }));
+  if (has(AB.RAM) && p.ground) { const b = slotBit(p, AB.RAM); for (const d of [-1, 1]) out.push(mk('ram', { dir: d, hold: b })); }
+  if (has(AB.CLAWS) || has(AB.WALLKICK)) {
+    // get onto the nearest wall and stay there
+    for (const d of [-1, 1]) { out.push(mk('wall', { dir: d, jumpAt: 0, jumpHold: 22, hold: has(AB.CLAWS) ? IN.U : 0 })); if (has(AB.WALLKICK)) out.push(mk('kick', { dir: d, jumpAt: 0, jumpHold: 22, jump2: 30, hold2: 16 })); }
+    if (p.cling || p.wall) { out.push(mk('hang', { dir: p.wall || p.face, hold: has(AB.CLAWS) ? IN.U : 0 })); out.push(mk('hangStill', { dir: p.wall || p.face })); }
+  }
+  if (has(AB.TETHER) && env.anchors.length) { const b = slotBit(p, AB.TETHER); out.push(mk('tether', { hold: b | IN.U, jumpAt: 0, jumpHold: 10 })); for (const d of [-1, 1]) out.push(mk('tetherSide', { hold: b | IN.U, dir: d, jumpAt: 0, jumpHold: 10 })); if (p.gs) out.push(mk('hangOn', { hold: b })); }
+  if (has(AB.BURROW)) { const b = slotBit(p, AB.BURROW); if (p.burrow) { out.push(mk('dig', { hold: 0 })); for (const d of [-1, 1]) out.push(mk('digSide', { dir: d })); out.push(mk('digUp', { hold: IN.U })); } else if (p.ground && tileAt(env, Math.floor(p.x / 16), Math.floor((p.y + HH + 2) / 16)) === T.SOIL) out.push(mk('burrow', { tap: b | IN.D, tapAt: 0, hold: IN.D })); }
+  return out;
+}
+
+function nearestWallDist(run: Run): number {
+  const p = run.player, f = run.fight;
+  return Math.min(p.x - f.x0, f.x1 - p.x);
+}
+function nearestSoilDist(run: Run): number {
+  const p = run.player, env = run.env, ty = Math.floor((run.fight.floorY + 2) / 16);
+  let best = 9999;
+  for (let x = 1; x < env.w - 1; x++) if (env.t[ty * env.w + x] === T.SOIL) best = Math.min(best, Math.abs(x * 16 + 8 - p.x));
+  return best;
+}
+function nearestRingDist(run: Run): number {
+  const p = run.player, a = run.env.anchors;
+  let best = 9999;
+  for (let i = 0; i < a.length; i += 2) best = Math.min(best, Math.abs(a[i] - p.x));
+  return best;
+}
+
+export interface FightBot { pol: Policy; k: number; frames: number; decide: number; last: string; stall: number; dealt: number; }
+export function newFightBot(): FightBot { return { pol: P0, k: 0, frames: 0, decide: 0, last: '', stall: 0, dealt: 0 }; }
+
+/** Score a look-ahead: staying unhurt matters most, then hurting them, then standing somewhere sensible. */
+function score(run: Run, g: Run, hp0: number, dealt0: number, armor0: number, bold: number): number {
+  const p = g.player;
+  // a hit costs more the fewer are left; the longer nothing has been achieved, the more a chance is worth taking
+  const hurtCost = hp0 >= 4 ? 700 : hp0 >= 3 ? 1000 : 2200;
+  let s = -hurtCost * (hp0 - p.hp) - (g.over === 1 ? 20000 : 0) + 14 * bold * (g.stats.dealt - dealt0);
+  s += 450 * (g.stats.kills - run.stats.kills); // finishing something off always beats leaving it
+  if (g.roomId !== run.roomId) s -= 8000; // the fight is here
+  if (g.fight.state === 1) s -= Math.abs(p.x - (g.fight.x0 + g.fight.x1) / 2) * 1.5 + Math.max(0, g.fight.floorY - 30 - p.y) * 1.5; // walk in (and down) and let the doors close
+  else if (g.fight.state === 2 && run.fight.state === 1) s += 500;
+  const tgt = target(g);
+  let armor = 0;
+  for (const f of g.foes) if (f.boss >= 0 && f.armor) armor++;
+  if (armor < armor0) s += 5000;
+  if (tgt) {
+    const dx = Math.abs(tgt.x - p.x), dy = tgt.y - p.y;
+    const gun = g.gun;
+    const reach = gun.flags & SF.BEAM ? gun.life * gun.speed : gun.life * gun.speed * (gun.flags & SF.RETURN ? 0.45 : 1);
+    // stand where the weapon reaches (measured from the target's edge), no closer than needed
+    const short = reach < 60;
+    const far = tgt.hw + Math.max(24, Math.min(170, reach * 0.8)), nearD = tgt.hw + (short ? 12 : Math.min(far - tgt.hw - 10, 56));
+    if (dx > far) s -= Math.min(260, (dx - far) * 0.7) * bold; else if (dx < nearD) s -= (nearD - dx) * 1.2;
+    if (short) s -= Math.max(0, Math.abs(dy) - tgt.hh - 6) * 0.5;
+    s -= Math.min(300, Math.max(0, Math.abs(dy) - 100) * 1.2); // do not drift off above or below the fight
+    if (Math.abs(dy) < 56) s -= Math.max(0, Math.abs(dy) - tgt.hh - 2) * 1.6 * (bold - 1); // when nothing is landing, try getting level with it
+    // a closed shell opens only to attack: go where it will
+    if (tgt.boss < 0 && !tgt.open) {
+      const tt = g.world.bestiary[tgt.type];
+      if (tt.def === DEF.SHELL && !tgt.small) {
+        const d = Math.hypot(tgt.x - p.x, dy);
+        const need = tt.atk === ATK.DROP ? Math.max(0, dx - 20) + (dy * tgt.up < 10 ? 40 : 0) : tt.trig === TRIG.NEAR ? Math.max(0, d - 70) : Math.max(0, d - 180);
+        s -= Math.min(400, need * 1.2) * Math.min(3, bold);
+      }
+    }
+    // an armoured boss is not worth shooting: get into place to break it
+    if (tgt.boss >= 0 && tgt.armor) {
+      const bd = g.world.bosses[tgt.boss];
+      if (bd.armor === ARMOR.CAP) s -= dx * 1.5 + Math.max(0, dy + 30) * 1.0;
+      else s -= Math.abs(dx - 90) * 0.6;
+    }
+    const pad = short ? 11 : 22;
+    for (const f of g.foes) if (f.hp > 0 && Math.abs(f.x - p.x) < f.hw + pad && Math.abs(f.y - p.y) < f.hh + pad + 4 && !(f.boss >= 0 && f.armor)) s -= 60;
+  }
+  for (const e of g.es) { const d = Math.abs(e.x - p.x) + Math.abs(e.y - p.y); if (d < 40) s -= (40 - d) * 2; }
+  // a coming floor shock: be where the way out is
+  for (const h of g.hz) {
+    if (h.k === HZ.FLOOR) {
+      const ab = p.abil, has = (a: number) => (ab & (1 << a)) !== 0;
+      const airy = has(AB.DRIFT) || has(AB.SKYHOP) || has(AB.INVERT);
+      if (!airy) {
+        if (has(AB.CLAWS) || has(AB.WALLKICK)) s -= nearestWallDist(g) * 3;
+        else if (has(AB.TETHER) && g.env.anchors.length) s -= nearestRingDist(g) * 3;
+        else if (has(AB.BURROW)) s -= nearestSoilDist(g) * 3;
+      }
+      if (h.t > h.warn - 30 && p.ground && p.grav > 0 && !p.burrow) s -= 300;
+    } else if (h.k === HZ.WALL) {
+      // do not get pinned between the wall and the edge it is heading for
+      const ahead = (p.x - h.x) * Math.sign(h.vx);
+      if (ahead > 0 && ahead < 70 && h.t > h.warn) s -= (70 - ahead) * 2;
+    }
+  }
+  // keep off the arena's edges a little
+  const edge = Math.min(p.x - g.fight.x0, g.fight.x1 - p.x);
+  if (edge < 30 && g.fight.state === 2) s -= (30 - edge) * 1.5;
+  void run;
+  return s;
+}
+
+/** The bot's input for this frame of a fight. */
+export function fightInput(run: Run, bot: FightBot, horizon = 60): number {
+  const tgt = target(run);
+  if (run.stats.dealt > bot.dealt + 0.5 || !tgt) { bot.dealt = run.stats.dealt; bot.stall = 0; } else bot.stall++;
+  const bold = Math.min(8, 1 + bot.stall / 200);
+  if (bot.decide <= 0 || bot.k >= 200) {
+    const cands = candidates(run, tgt);
+    const hp0 = run.player.hp, dealt0 = run.stats.dealt;
+    let armor0 = 0; for (const f of run.foes) if (f.boss >= 0 && f.armor) armor0++;
+    let best = cands[0], bs = -1e18;
+    for (const c of cands) {
+      const g = cloneRun(run);
+      for (let k = 0; k < horizon && !g.over; k++) stepRun(g, policyInput(g, c, k, target(g), true));
+      let s = score(run, g, hp0, dealt0, armor0, bold);
+      if (c.name === bot.pol.name && c.dir === bot.pol.dir) s += 6; // a little loyalty to the current plan
+      if (s > bs) { bs = s; best = c; }
+    }
+    // carrying on with the current plan is also an option (it may be mid-manoeuvre)
+    if (bot.pol !== P0 && bot.k > 0 && bot.k < 60) {
+      const g = cloneRun(run);
+      for (let k = 0; k < horizon && !g.over; k++) stepRun(g, policyInput(g, bot.pol, bot.k + k, target(g), true));
+      const s = score(run, g, hp0, dealt0, armor0, bold) + 10;
+      if (s >= bs) { bot.decide = 5; bot.frames++; return policyInput(run, bot.pol, bot.k++, tgt, true); }
+    }
+    bot.pol = best; bot.k = 0; bot.decide = 5; bot.last = best.name;
+  }
+  bot.decide--; bot.frames++;
+  return policyInput(run, bot.pol, bot.k++, tgt, true);
+}

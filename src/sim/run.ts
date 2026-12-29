@@ -5,6 +5,8 @@ import { T, SOLID_T, ABILITIES, IN } from '../core/consts';
 import { Env, Player, PEvent, newPlayer, stepPlayer, grantAbility, isSettled, HW, HH, CH } from './player';
 import { WorldDef, RoomDef, SIDE } from '../gen/types';
 import { LOWG } from '../gen/calib';
+import { Gun, buildGun, MAX_MODS } from './arms';
+import { Foe, Shot, Haz, Drop, Fight, enterCombat, stepCombat } from './combat';
 
 export interface GEvent { k: string; x: number; y: number; a?: number; b?: number; s?: string; }
 
@@ -24,7 +26,23 @@ export interface Run {
   over: number; // 0 playing, 1 dead, 2 won
   roomFrames: number; // frames since entering the current room
   transition: { from: number; side: number } | null; // set on the frame a room change happens
-  stats: { rooms: number; hurt: number; pickups: number; falls: number };
+  stats: { rooms: number; hurt: number; pickups: number; falls: number; dealt: number; kills: number; shots: number; bosses: number };
+  // ---- fighting ----
+  weapon: number; mods: number[]; gun: Gun;
+  swapped: Map<number, number>; // pedestals whose contents were exchanged: pickup gid -> what lies there now
+  foes: Foe[]; ps: Shot[]; es: Shot[]; hz: Haz[]; drops: Drop[];
+  beams: number[][]; // beam polylines drawn this frame
+  killed: Set<number>; // room * 64 + spawn index: enemies stay dead for the run
+  cleared: Set<number>; // arena and boss rooms already won
+  cores: number;
+  fight: Fight;
+  rs: number; foeId: number;
+  burstN: number; burstT: number; burstAx: number; burstAy: number; echoQ: number[];
+  winT: number; // counts down to the victory screen after the last boss falls
+  prevInp: number;
+  ghost: boolean; // a throwaway copy used by the bot to look ahead: must not touch shared tiles
+  near: number; // pickup gid the player is standing at (for the "take" prompt), or -1
+  causeOfDeath: string;
 }
 
 function buildEnv(run: Run, r: RoomDef): Env {
@@ -36,6 +54,7 @@ function buildEnv(run: Run, r: RoomDef): Env {
 }
 
 function setTile(run: Run, idx: number, v: number): void {
+  if (run.ghost) return;
   run.env.t[idx] = v;
   let e = run.edits.get(run.roomId);
   if (!e) { e = []; run.edits.set(run.roomId, e); }
@@ -50,7 +69,11 @@ export function newRun(world: WorldDef): Run {
     edits: new Map(), hatches: new Set(), shutters: new Set(), taken: new Set(),
     visited: new Uint8Array(world.rooms.length), gateSeen: new Uint8Array(world.gates.length), gatePassed: new Uint8Array(world.gates.length),
     events: [], over: 0, roomFrames: 0, transition: null,
-    stats: { rooms: 0, hurt: 0, pickups: 0, falls: 0 },
+    stats: { rooms: 0, hurt: 0, pickups: 0, falls: 0, dealt: 0, kills: 0, shots: 0, bosses: 0 },
+    weapon: world.startWeapon, mods: [], gun: buildGun(world.startWeapon, []), swapped: new Map(),
+    foes: [], ps: [], es: [], hz: [], drops: [], beams: [], killed: new Set(), cleared: new Set(), cores: 0,
+    fight: { state: 0, wave: 0, t: 0, floorY: 0, ceilY: 0, x0: 0, x1: 0, saved: [] },
+    rs: world.seedN | 0, foeId: 1, burstN: 0, burstT: 0, burstAx: 1, burstAy: 0, echoQ: [], winT: 0, prevInp: 0, ghost: false, near: -1, causeOfDeath: '',
   };
   enterRoom(run, room.id);
   return run;
@@ -63,6 +86,41 @@ export function enterRoom(run: Run, id: number): void {
   run.roomFrames = 0;
   if (!run.visited[id]) { run.visited[id] = 1; run.stats.rooms++; }
   if (r.gate) run.gateSeen[r.gate.id] = 1;
+  enterCombat(run);
+}
+
+/** Close (or reopen) every doorway of the current room for an arena fight. Never saved: a fight restarts if you leave the game. */
+export function lockTiles(run: Run, on: boolean): void {
+  if (run.ghost) return;
+  const r = run.room, t = run.env.t, ft = run.fight;
+  if (on) {
+    ft.saved.length = 0;
+    const put = (x: number, y: number) => { const i = y * r.w + x; ft.saved.push(i, t[i]); t[i] = T.LOCK; };
+    for (const d of r.doors) {
+      if (d.side === SIDE.L) for (let y = d.pos - 3; y < d.pos; y++) put(0, y);
+      else if (d.side === SIDE.R) for (let y = d.pos - 3; y < d.pos; y++) put(r.w - 1, y);
+      else if (d.side === SIDE.U) for (let x = d.pos; x < d.pos + 4; x++) put(x, 0);
+      else for (let x = d.pos; x < d.pos + 4; x++) put(x, r.h - 1);
+    }
+  } else {
+    for (let i = 0; i < ft.saved.length; i += 2) t[ft.saved[i]] = ft.saved[i + 1];
+    ft.saved.length = 0;
+  }
+}
+
+export function setLoadout(run: Run, weapon: number, mods: number[]): void {
+  run.weapon = weapon; run.mods = mods.slice(0, MAX_MODS); run.gun = buildGun(weapon, run.mods);
+  run.burstN = 0; run.echoQ.length = 0;
+}
+
+/** A throwaway copy for looking ahead (shares the world and the room's tiles). */
+export function cloneRun(run: Run): Run {
+  return {
+    ...run, player: { ...run.player }, events: [], ghost: true,
+    foes: run.foes.map(f => ({ ...f, m: f.m.map(m => ({ ...m })) })), ps: run.ps.map(s => ({ ...s })), es: run.es.map(s => ({ ...s })), hz: run.hz.map(h => ({ ...h })),
+    drops: run.drops.map(d => ({ ...d })), beams: [], fight: { ...run.fight, saved: [] }, echoQ: run.echoQ.slice(), stats: { ...run.stats },
+    killed: run.killed, cleared: run.cleared, taken: run.taken, hatches: run.hatches, shutters: run.shutters, edits: run.edits, swapped: run.swapped,
+  };
 }
 
 function overlapsTile(p: Player, tx: number, ty0: number, ty1: number): boolean {
@@ -73,7 +131,7 @@ function overlapsTile(p: Player, tx: number, ty0: number, ty1: number): boolean 
 /** Open an obstacle's hatch for good. */
 export function openHatch(run: Run, gateId: number, idx: number): void {
   const key = gateId * 4 + idx;
-  if (run.hatches.has(key)) return;
+  if (run.hatches.has(key) || run.ghost) return;
   run.hatches.add(key);
   const g = run.world.gates[gateId];
   const r = run.world.rooms[g.room];
@@ -87,7 +145,7 @@ export function openHatch(run: Run, gateId: number, idx: number): void {
 }
 
 export function openShutter(run: Run, sid: number): void {
-  if (run.shutters.has(sid)) return;
+  if (run.shutters.has(sid) || run.ghost) return;
   run.shutters.add(sid);
   for (const s of run.room.shutters) if (s.id === sid) run.env.t[s.y * run.room.w + s.x] = s.open;
 }
@@ -109,7 +167,7 @@ export function hurtPlayer(run: Run, dmg: number, fromX: number, hazard: boolean
   if (!hazard && (p.inv > 0 || p.dashIF > 0 || p.burrow)) return false;
   p.hp -= dmg; run.stats.hurt += dmg;
   run.events.push({ k: 'hurt', x: p.x, y: p.y, a: dmg });
-  if (p.hp <= 0) { p.hp = 0; run.over = 1; run.events.push({ k: 'death', x: p.x, y: p.y }); return true; }
+  if (p.hp <= 0) { p.hp = 0; run.over = 1; run.causeOfDeath = hazard ? 'hazard' : 'enemy'; run.events.push({ k: 'death', x: p.x, y: p.y }); return true; }
   if (hazard) { run.stats.falls++; respawn(run); }
   else {
     p.inv = 60; p.hurtT = 14;
@@ -192,6 +250,7 @@ export function stepRun(run: Run, inp: number): void {
       if (tx < 0 || ty < 0 || tx >= env.w || ty >= env.h) continue;
       const v = env.t[ty * env.w + tx];
       if (v !== T.BRITTLE && v !== T.CRACKED) continue;
+      if (run.ghost) continue; // a look-ahead copy may not edit the shared tiles (and this fill would never end if it cannot)
       // the whole slab goes
       const stack = [ty * env.w + tx];
       while (stack.length) {
@@ -227,17 +286,45 @@ export function stepRun(run: Run, inp: number): void {
     if (beyond) run.gatePassed[g.id] = 1;
   }
 
-  // pickups
+  // pickups: abilities, hearts and sigils are taken by touch; weapons and modifiers are a choice (press UP)
+  run.near = -1;
+  const upPressed = (inp & IN.U) !== 0 && (run.prevInp & IN.U) === 0;
   for (const pk of r.pickups) {
-    if (run.taken.has(pk.gid)) continue;
+    if (run.taken.has(pk.gid) || run.ghost) continue;
+    if (pk.after && !run.cleared.has(r.id)) continue;
     if (Math.abs(p.x - pk.x) > 12 || Math.abs(p.y - pk.y) > 18) continue;
+    if (pk.kind === 'weapon' || pk.kind === 'mod') {
+      run.near = pk.gid;
+      if (!upPressed || !p.ground) continue;
+      const here = run.swapped.get(pk.gid) ?? pk.id;
+      if (pk.kind === 'weapon') {
+        run.swapped.set(pk.gid, run.weapon);
+        setLoadout(run, here, run.mods);
+      } else if (run.mods.includes(here)) continue;
+      else if (run.mods.length < MAX_MODS) { run.taken.add(pk.gid); setLoadout(run, run.weapon, [...run.mods, here]); }
+      else { run.swapped.set(pk.gid, run.mods[0]); setLoadout(run, run.weapon, [...run.mods.slice(1), here]); }
+      run.stats.pickups++;
+      run.events.push({ k: 'pickup', x: pk.x, y: pk.y, a: here, s: pk.kind });
+      continue;
+    }
     run.taken.add(pk.gid); run.stats.pickups++;
     if (pk.kind === 'ability') {
       grantAbility(p, pk.id, ABILITIES[pk.id].active);
       p.hp = p.maxHp;
       run.events.push({ k: 'ability', x: pk.x, y: pk.y, a: pk.id });
-    } else run.events.push({ k: 'pickup', x: pk.x, y: pk.y, a: pk.id, s: pk.kind });
+    } else {
+      if (pk.kind === 'maxhp') { p.maxHp++; p.hp = p.maxHp; }
+      else if (pk.kind === 'core') { run.cores++; p.hp = p.maxHp; if (r.boss >= 0) run.stats.bosses++; }
+      run.events.push({ k: 'pickup', x: pk.x, y: pk.y, a: pk.id, s: pk.kind });
+    }
   }
+  run.prevInp = inp;
+
+  // fighting
+  stepCombat(run, inp);
+  p = run.player;
+  if (run.over) return;
+  if (run.winT > 0 && --run.winT === 0) { run.over = 2; run.events.push({ k: 'victory', x: p.x, y: p.y }); return; }
 
   // leaving the room
   const W = env.w * 16, H = env.h * 16;
@@ -252,6 +339,7 @@ export interface SaveData {
   v: number; seed: string; frame: number; roomId: number;
   player: Player; edits: [number, number[]][]; hatches: number[]; shutters: number[]; taken: number[];
   visited: number[]; gateSeen: number[]; gatePassed: number[]; stats: Run['stats'];
+  weapon: number; mods: number[]; swapped: [number, number][]; killed: number[]; cleared: number[]; cores: number; rs: number;
   extra?: unknown;
 }
 export function saveRun(run: Run): SaveData {
@@ -259,6 +347,7 @@ export function saveRun(run: Run): SaveData {
     v: 1, seed: run.world.seed, frame: run.frame, roomId: run.roomId, player: { ...run.player },
     edits: [...run.edits].map(([k, v]) => [k, v.slice()]), hatches: [...run.hatches], shutters: [...run.shutters], taken: [...run.taken],
     visited: [...run.visited], gateSeen: [...run.gateSeen], gatePassed: [...run.gatePassed], stats: { ...run.stats },
+    weapon: run.weapon, mods: run.mods.slice(), swapped: [...run.swapped], killed: [...run.killed], cleared: [...run.cleared], cores: run.cores, rs: run.rs,
   };
 }
 export function loadRun(world: WorldDef, s: SaveData): Run {
@@ -266,7 +355,9 @@ export function loadRun(world: WorldDef, s: SaveData): Run {
   run.frame = s.frame; run.player = { ...newPlayer(0, 0), ...s.player };
   run.edits = new Map(s.edits.map(([k, v]) => [k, v.slice()])); run.hatches = new Set(s.hatches); run.shutters = new Set(s.shutters); run.taken = new Set(s.taken);
   run.visited = Uint8Array.from(s.visited); run.gateSeen = Uint8Array.from(s.gateSeen); run.gatePassed = Uint8Array.from(s.gatePassed);
-  run.stats = { ...s.stats };
+  run.stats = { ...run.stats, ...s.stats };
+  run.swapped = new Map(s.swapped); run.killed = new Set(s.killed); run.cleared = new Set(s.cleared); run.cores = s.cores; run.rs = s.rs;
+  setLoadout(run, s.weapon, s.mods);
   enterRoom(run, s.roomId);
   return run;
 }
