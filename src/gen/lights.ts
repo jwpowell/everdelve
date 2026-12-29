@@ -4,6 +4,7 @@
 // lit patches with gaps the player's glow bridges, every obstacle is lit at both mouths and through its
 // inside, and every spike outside an obstacle has a light of its own. Lights change nothing physical.
 import { T } from '../core/consts';
+import { hypot } from '../core/trig';
 import { RoomDef, LightDef } from './types';
 import { Nav } from './nav';
 import { LIGHT, PLAYER_GLOW } from './biomes';
@@ -28,7 +29,7 @@ export function lightRoom(r: RoomDef): void {
     near = (g.oy + st.nearY - 1) * r.w + nx; far = (g.oy + st.farY - 1) * r.w + fx;
     const [ax, ay] = cellXY(near), [bx, by] = cellXY(far);
     add(ax, ay - 8, 72, LIGHT.GATE); add(bx, by - 8, 72, LIGHT.GATE);
-    const d = Math.hypot(bx - ax, by - ay), n = Math.floor(d / 104);
+    const d = hypot(bx - ax, by - ay), n = Math.floor(d / 104);
     for (let i = 1; i <= n; i++) { const f = i / (n + 1); add(ax + (bx - ax) * f, ay + (by - ay) * f - 8, 60, LIGHT.GATE); }
   }
   for (const pl of r.plates) add(pl.x * 16 + 8, pl.y * 16 + 8, 40, LIGHT.PLATE);
@@ -47,13 +48,13 @@ export function lightRoom(r: RoomDef): void {
   const t = r.t.slice();
   for (const sh of r.shutters) t[sh.y * r.w + sh.x] = sh.open;
   const nav = new Nav({ w: r.w, h: r.h, t }, r.cls, r.wind);
-  const lit = (x: number, y: number) => L.some(l => Math.hypot(l.x - x, l.y - y) <= l.r + WAY_GAP - 8);
+  const lit = (x: number, y: number) => L.some(l => hypot(l.x - x, l.y - y) <= l.r + WAY_GAP - 8);
   const along = (from: number, to: number) => {
     const p = nav.path(from, to);
     if (!p) return;
     for (let i = 0; i + 1 < p.length; i++) {
       const [x0, y0] = cellXY(p[i]), [x1, y1] = cellXY(p[i + 1]);
-      const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 16));
+      const n = Math.max(1, Math.ceil(hypot(x1 - x0, y1 - y0) / 16));
       for (let k = 0; k <= n; k++) { const x = x0 + (x1 - x0) * k / n, y = y0 + (y1 - y0) * k / n; if (!lit(x, y)) add(x, y - 8, WAY_R, LIGHT.WAY); }
     }
   };

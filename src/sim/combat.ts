@@ -2,6 +2,7 @@
 // Deterministic and browser-free like the rest of the sim.
 import { T, SOLID_T, SHOTBLOCK_T, OPAQUE_T, IN, AB } from '../core/consts';
 import { Env, Player, HW, HH, CH, tileAt, BELT_V, BOUNCE_LO, WATER_FALL, WATER_GRAV, WATER_SLOW } from './player';
+import { sin, cos, atan2, hypot } from '../core/trig';
 import { Gun, SF } from './arms';
 import { FoeType, BossDef, MOVE, ATK, TRIG, DEF, CHASSIS, SWEEP, ARMOR, SweepDef } from './foes';
 import type { Run } from './run';
@@ -55,7 +56,7 @@ function boxSolid(env: Env, x: number, y: number, hw: number, hh: number): boole
   return false;
 }
 export function los(env: Env, x0: number, y0: number, x1: number, y1: number): boolean {
-  const dx = x1 - x0, dy = y1 - y0, d = Math.hypot(dx, dy), n = Math.ceil(d / 8);
+  const dx = x1 - x0, dy = y1 - y0, d = hypot(dx, dy), n = Math.ceil(d / 8);
   for (let i = 1; i < n; i++) {
     const x = x0 + (dx * i) / n, y = y0 + (dy * i) / n;
     const tx = Math.floor(x / 16), ty = Math.floor(y / 16);
@@ -236,10 +237,10 @@ function volley(run: Run, x: number, y: number, ax: number, ay: number, scale: n
     const off = g.twin ? (tw === 0 ? -3.5 : 3.5) : 0;
     for (let i = 0; i < g.n; i++) {
       if (run.ps.length >= MAX_PS) return;
-      let a = Math.atan2(ay, ax);
+      let a = atan2(ay, ax);
       if (g.n > 1) a += (i / (g.n - 1) - 0.5) * g.spread + (rnd(run) - 0.5) * 0.06;
       if (lob && ay === 0) a -= ax * 0.6; // thrown up and forward
-      const dx = Math.cos(a), dy = Math.sin(a);
+      const dx = cos(a), dy = sin(a);
       const s = mkShot(g, x - dy * off, y + dx * off, dx, dy);
       s.dmg *= scale;
       if (g.flags & SF.STICK) { let live = 0; for (const q of run.ps) if (q.flags & SF.STICK) live++; if (live >= 5) { for (const q of run.ps) if (q.flags & SF.STICK) { q.life = 1; break; } } }
@@ -290,8 +291,8 @@ function traceBeam(run: Run, x: number, y: number, ax: number, ay: number, len: 
   run.beams.push(pts);
   if (tick && g.blast > 0) blast(run, x, y, g.blast * 0.8, dmg * g.blastDmg * 1.5, 0, g.chill);
   if (g.split > 0 && gen === 0) {
-    const a = Math.atan2(vy, vx);
-    for (const da of [-0.6, 0.6]) traceBeam(run, x - vx * 0.5, y - vy * 0.5, Math.cos(a + Math.PI + da * 2.2), Math.sin(a + Math.PI + da * 2.2), Math.ceil(len * 0.45), dmg * 0.5, tick, 1);
+    const a = atan2(vy, vx);
+    for (const da of [-0.6, 0.6]) traceBeam(run, x - vx * 0.5, y - vy * 0.5, cos(a + Math.PI + da * 2.2), sin(a + Math.PI + da * 2.2), Math.ceil(len * 0.45), dmg * 0.5, tick, 1);
   }
 }
 
@@ -305,13 +306,13 @@ function steer(run: Run, x: number, y: number, vx: number, vy: number, rate: num
   }
   out[0] = vx; out[1] = vy;
   if (!best) return;
-  const sp = Math.hypot(vx, vy);
+  const sp = hypot(vx, vy);
   if (sp < 0.01) return;
-  const want = Math.atan2(best.y - y, best.x - x), cur = Math.atan2(vy, vx);
+  const want = atan2(best.y - y, best.x - x), cur = atan2(vy, vx);
   let d = want - cur;
   while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
   const a = cur + Math.max(-rate, Math.min(rate, d));
-  out[0] = Math.cos(a) * sp; out[1] = Math.sin(a) * sp;
+  out[0] = cos(a) * sp; out[1] = sin(a) * sp;
 }
 
 export function fireStep(run: Run, inp: number): void {
@@ -364,10 +365,10 @@ function endShot(run: Run, s: Shot, own: number): void {
   if (s.blast > 0) blast(run, s.x, s.y, s.blast, own === 0 ? s.dmg * s.blastDmg : 1, own, s.chill);
   else if (own === 0) event(run, 'spark', s.x, s.y, s.kind);
   if (own === 0 && s.split > 0 && s.gen === 0 && run.ps.length < MAX_PS - 2) {
-    const a = Math.atan2(s.vy, s.vx) + (s.stuck || (s.vx === 0 && s.vy === 0) ? -Math.PI / 2 : Math.PI);
-    const sp = Math.max(2.5, Math.hypot(s.vx, s.vy) * 0.8);
+    const a = atan2(s.vy, s.vx) + (s.stuck || (s.vx === 0 && s.vy === 0) ? -Math.PI / 2 : Math.PI);
+    const sp = Math.max(2.5, hypot(s.vx, s.vy) * 0.8);
     for (const da of [-0.75, 0.75]) {
-      const c: Shot = { ...s, vx: Math.cos(a + da) * sp, vy: Math.sin(a + da) * sp, dmg: s.dmg * 0.5, r: Math.max(1.5, s.r * 0.75), life: Math.max(14, Math.round(run.gun.life * 0.5)), t: 0, gen: 1, split: 0, stuck: 0, hitA: s.hitA, hitB: -1, hitT: 8, blast: s.blast * 0.7, flags: s.flags & ~(SF.STICK | SF.RETURN | SF.MELEE) };
+      const c: Shot = { ...s, vx: cos(a + da) * sp, vy: sin(a + da) * sp, dmg: s.dmg * 0.5, r: Math.max(1.5, s.r * 0.75), life: Math.max(14, Math.round(run.gun.life * 0.5)), t: 0, gen: 1, split: 0, stuck: 0, hitA: s.hitA, hitB: -1, hitT: 8, blast: s.blast * 0.7, flags: s.flags & ~(SF.STICK | SF.RETURN | SF.MELEE) };
       if (c.flags & SF.PROX) { c.flags &= ~SF.PROX; c.life = 40; }
       run.ps.push(c);
     }
@@ -390,9 +391,9 @@ function stepPlayerShots(run: Run): void {
       if (s.flags & SF.RETURN) {
         const out = run.gun.life * 0.42;
         if (s.t > out) {
-          const dx = p.x - s.x, dy = p.y - s.y, d = Math.hypot(dx, dy) || 1;
+          const dx = p.x - s.x, dy = p.y - s.y, d = hypot(dx, dy) || 1;
           if (d < 12 && s.t > out + 4) { ps.splice(i, 1); continue; }
-          const sp = Math.min(run.gun.speed * 1.2, Math.hypot(s.vx, s.vy) + 0.5);
+          const sp = Math.min(run.gun.speed * 1.2, hypot(s.vx, s.vy) + 0.5);
           s.vx += ((dx / d) * sp - s.vx) * 0.22; s.vy += ((dy / d) * sp - s.vy) * 0.22;
           if (s.t === Math.ceil(out) + 1) { s.hitA = -1; s.hitB = -1; }
           s.life = Math.max(s.life, 2);
@@ -400,7 +401,7 @@ function stepPlayerShots(run: Run): void {
         } else { s.vx *= 0.975; s.vy *= 0.975; }
       }
       s.vy += s.grav;
-      const sp = Math.hypot(s.vx, s.vy), n = Math.max(1, Math.ceil(sp / 4));
+      const sp = hypot(s.vx, s.vy), n = Math.max(1, Math.ceil(sp / 4));
       const melee = (s.flags & SF.MELEE) !== 0;
       for (let k = 0; k < n && !dead; k++) {
         const nx = s.x + s.vx / n, ny = s.y + s.vy / n;
@@ -454,7 +455,7 @@ function stepEnemyShots(run: Run): void {
     const s = es[i];
     s.t++; s.life--; s.vy += s.grav;
     let dead = s.life <= 0;
-    const sp = Math.hypot(s.vx, s.vy), n = Math.max(1, Math.ceil(sp / 4));
+    const sp = hypot(s.vx, s.vy), n = Math.max(1, Math.ceil(sp / 4));
     for (let k = 0; k < n && !dead; k++) {
       s.x += s.vx / n; s.y += s.vy / n;
       if (blockAt(env, s.x, s.y)) { dead = true; break; }
@@ -490,7 +491,7 @@ function stepMount(run: Run, f: Foe, m: Mount, mi: number, go: boolean, big: boo
     if (m.cd > 0) m.cd -= slow;
     if (!go || m.cd > 0) return false;
     m.st = 1; m.t = 0;
-    const dx = p.x - mx, dy = p.y - my, d = Math.hypot(dx, dy) || 1;
+    const dx = p.x - mx, dy = p.y - my, d = hypot(dx, dy) || 1;
     m.ax = dx / d; m.ay = dy / d;
     if (m.kind === ATK.LUNGE) { m.ax = Math.sign(dx) || f.face; m.ay = 0; f.face = m.ax; }
     event(run, 'windup', mx, my, m.kind, f.id);
@@ -501,7 +502,7 @@ function stepMount(run: Run, f: Foe, m: Mount, mi: number, go: boolean, big: boo
     const W = Math.max(20, WIND[m.kind] - tier * 2) * (big ? 1.15 : 1);
     // aim follows for the first part of the wind-up, then commits
     if (m.t < W * 0.55 && m.kind !== ATK.LUNGE && m.kind !== ATK.BEAM) {
-      const dx = p.x - mx, dy = p.y - my, d = Math.hypot(dx, dy) || 1;
+      const dx = p.x - mx, dy = p.y - my, d = hypot(dx, dy) || 1;
       m.ax = dx / d; m.ay = dy / d;
     }
     if (m.t < W) return true;
@@ -511,12 +512,12 @@ function stepMount(run: Run, f: Foe, m: Mount, mi: number, go: boolean, big: boo
       case ATK.CANNON: {
         const v = 2.5 + tier * 0.08;
         eshot(run, mx + m.ax * 8, my + m.ay * 8, m.ax * v, m.ay * v, 0);
-        if (big) { const a = Math.atan2(m.ay, m.ax); for (const da of [-0.16, 0.16]) eshot(run, mx, my, Math.cos(a + da) * v * 0.9, Math.sin(a + da) * v * 0.9, 0); }
+        if (big) { const a = atan2(m.ay, m.ax); for (const da of [-0.16, 0.16]) eshot(run, mx, my, cos(a + da) * v * 0.9, sin(a + da) * v * 0.9, 0); }
         break;
       }
       case ATK.FAN: {
-        const a = Math.atan2(m.ay, m.ax), k = 3 + cnt * 2, v = 2.15 + tier * 0.06;
-        for (let i = 0; i < k; i++) { const b = a + (i / (k - 1) - 0.5) * (big ? 1.0 : 0.7); eshot(run, mx + Math.cos(b) * 8, my + Math.sin(b) * 8, Math.cos(b) * v, Math.sin(b) * v, 1); }
+        const a = atan2(m.ay, m.ax), k = 3 + cnt * 2, v = 2.15 + tier * 0.06;
+        for (let i = 0; i < k; i++) { const b = a + (i / (k - 1) - 0.5) * (big ? 1.0 : 0.7); eshot(run, mx + cos(b) * 8, my + sin(b) * 8, cos(b) * v, sin(b) * v, 1); }
         break;
       }
       case ATK.MORTAR: {
@@ -532,14 +533,14 @@ function stepMount(run: Run, f: Foe, m: Mount, mi: number, go: boolean, big: boo
         break;
       }
       case ATK.BEAM: {
-        const a = Math.atan2(m.ay, m.ax);
-        const side = Math.sign(Math.cos(a) * (p.y - my) - Math.sin(a) * (p.x - mx)) || 1;
+        const a = atan2(m.ay, m.ax);
+        const side = Math.sign(cos(a) * (p.y - my) - sin(a) * (p.x - mx)) || 1;
         run.hz.push({ k: HZ.BEAM, x: mx, y: my, x2: mx, y2: my, w: big ? 7 : 5, t: 0, warn: 0, live: BEAM_LIVE + (big ? 30 : 0), vx: 0, own: f.id, a: mi, b: big ? side * 0.006 : 0 });
         break;
       }
       case ATK.RING: {
         const k = big ? 12 : 8, v = 1.75 + tier * 0.05, a0 = rnd(run) * 6.283;
-        for (let i = 0; i < k; i++) { const b = a0 + (i / k) * 6.283; eshot(run, mx + Math.cos(b) * 6, my + Math.sin(b) * 6, Math.cos(b) * v, Math.sin(b) * v, 2); }
+        for (let i = 0; i < k; i++) { const b = a0 + (i / k) * 6.283; eshot(run, mx + cos(b) * 6, my + sin(b) * 6, cos(b) * v, sin(b) * v, 2); }
         break;
       }
       case ATK.DROP: eshot(run, mx, my + f.hh * f.up, f.vx * 0.3, 0.6, 3, 0.13, 18); break;
@@ -564,7 +565,7 @@ function stepMount(run: Run, f: Foe, m: Mount, mi: number, go: boolean, big: boo
 function wantsAttack(run: Run, f: Foe, ft: FoeType, m: Mount): boolean {
   const p = run.player;
   if (!f.awake || p.burrow) return false;
-  const dx = p.x - f.x, dy = p.y - f.y, d = Math.hypot(dx, dy);
+  const dx = p.x - f.x, dy = p.y - f.y, d = hypot(dx, dy);
   if (ft.atk === ATK.DROP) return Math.abs(dx) < 30 && dy * f.up > 10 && dy * f.up < 190;
   if (ft.atk === ATK.LUNGE) return Math.abs(dy) < 26 && Math.abs(dx) < 140 && f.ground === 1 && los(run.env, f.x, f.y, p.x, p.y);
   switch (ft.trig) {
@@ -675,7 +676,7 @@ function stepFoe(run: Run, f: Foe): void {
       }
       const hold = attacking && ft.atk !== ATK.DROP ? 0.25 : 1;
       f.vx += Math.max(-0.03, Math.min(0.03, (tx - f.x) * 0.002)); f.vy += Math.max(-0.03, Math.min(0.03, (ty - f.y) * 0.002));
-      const mv = 0.75 * ft.speed * slow * hold, sp = Math.hypot(f.vx, f.vy);
+      const mv = 0.75 * ft.speed * slow * hold, sp = hypot(f.vx, f.vy);
       if (sp > mv) { f.vx *= mv / sp; f.vy *= mv / sp; }
       if (boxSolid(env, f.x + f.vx, f.y, f.hw, f.hh)) f.vx = -f.vx * 0.5; else f.x += f.vx;
       if (boxSolid(env, f.x, f.y + f.vy, f.hw, f.hh)) f.vy = -f.vy * 0.5; else f.y += f.vy;
@@ -688,15 +689,15 @@ function stepFoe(run: Run, f: Foe): void {
         if (!attacking) f.mt -= slow;
         if (f.mt <= 0) {
           let tx = f.homeX + (rnd(run) - 0.5) * 120, ty = f.homeY + (rnd(run) - 0.5) * 50;
-          if (f.awake && Math.hypot(dxp, dyp) < 190) { tx = p.x; ty = p.y - (ft.atk === ATK.DROP ? 60 : 0); }
+          if (f.awake && hypot(dxp, dyp) < 190) { tx = p.x; ty = p.y - (ft.atk === ATK.DROP ? 60 : 0); }
           tx = Math.max(f.homeX - 180, Math.min(f.homeX + 180, tx)); ty = Math.max(f.homeY - 110, Math.min(f.homeY + 90, ty));
-          const d = Math.hypot(tx - f.x, ty - f.y) || 1;
-          f.tgt = Math.atan2(ty - f.y, tx - f.x); f.ms = 1; f.mt = 18; f.face = tx >= f.x ? 1 : -1;
+          const d = hypot(tx - f.x, ty - f.y) || 1;
+          f.tgt = atan2(ty - f.y, tx - f.x); f.ms = 1; f.mt = 18; f.face = tx >= f.x ? 1 : -1;
           void d; event(run, 'windup', f.x, f.y, 8, f.id);
         }
       } else if (f.ms === 1) {
         f.vx *= 0.8; f.vy *= 0.8;
-        if (--f.mt <= 0) { f.ms = 2; f.mt = 26; f.vx = Math.cos(f.tgt) * 3.1 * slow; f.vy = Math.sin(f.tgt) * 3.1 * slow; event(run, 'dart', f.x, f.y); }
+        if (--f.mt <= 0) { f.ms = 2; f.mt = 26; f.vx = cos(f.tgt) * 3.1 * slow; f.vy = sin(f.tgt) * 3.1 * slow; event(run, 'dart', f.x, f.y); }
       } else {
         if (--f.mt <= 0) { f.ms = 0; f.mt = 46 + rnd(run) * 40; }
       }
@@ -792,7 +793,7 @@ function stepBoss(run: Run, f: Foe): void {
     case CHASSIS.HOVER: {
       f.x += f.dir * 0.5 * spd; if (f.x < x0) { f.x = x0; f.dir = 1; } else if (f.x > x1) { f.x = x1; f.dir = -1; }
       const hy = ft.floorY - (bd.final ? 96 : 78) - f.hh * 0.2;
-      f.y += (hy + Math.sin(run.frame * 0.035) * 7 - f.y) * 0.05;
+      f.y += (hy + sin(run.frame * 0.035) * 7 - f.y) * 0.05;
       break;
     }
     case CHASSIS.RAIL: {
@@ -861,7 +862,7 @@ function stepHaz(run: Run): void {
       const f = run.foes.find(q => q.id === h.own);
       if (!f || f.hp <= 0) { run.hz.splice(i, 1); continue; }
       const m = f.m[h.a];
-      if (h.b) { const a = Math.atan2(m.ay, m.ax) + h.b; m.ax = Math.cos(a); m.ay = Math.sin(a); }
+      if (h.b) { const a = atan2(m.ay, m.ax) + h.b; m.ax = cos(a); m.ay = sin(a); }
       h.x = f.x + m.ox; h.y = f.y + m.oy;
       const d = rayEnd(env, h.x, h.y, m.ax, m.ay, 340);
       h.x2 = h.x + m.ax * d; h.y2 = h.y + m.ay * d;

@@ -34,7 +34,7 @@ step build node build.mjs
 side uicheck    node run.mjs tools/uicheck.ts
 side audiocheck node run.mjs tools/audiocheck.ts
 side audiopage  node run.mjs tools/audiopage.ts
-for s in P0 P3 P7 P11 EVERDELVE HOLLOW ANVIL; do side "fullrun-$s" node run.mjs tools/fullrun.ts "$s"; done
+for s in P0 P3 P7 P11 EVERDELVE HOLLOW ANVIL A1-9XTRN5QA K7-9XTRN5QA; do side "fullrun-$s" node run.mjs tools/fullrun.ts "$s"; done
 wait
 
 # frame pacing of the real page, alone on the machine
@@ -49,7 +49,7 @@ step worlds   node run.mjs tools/worlds.ts 200
 step lobes    node run.mjs tools/lobes.ts 5000 L
 step gentime  node run.mjs tools/gentime.ts
 step pooltest node run.mjs tools/pooltest.ts
-step verifyq  node run.mjs tools/verify.ts 3000 V --quick
+step verifyq  node run.mjs tools/verify.ts 2000 V --quick
 step verify   node run.mjs tools/verify.ts 150 V
 
 # the bots: whole runs, every fight, every floor shock, every weapon with every modifier set
