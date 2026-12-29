@@ -455,16 +455,18 @@ export function stepPlayer(p: Player, inp: number, env: Env, ev: PEvent[] | null
       if (ev) ev.push({ k: 'tetherMiss', x: p.x, y: p.y, a: dir !== 0 || ud !== 0 ? dir : p.face, b: ud });
     }
   }
-  if ((ab & M_BURROW) && (pressed & slotBit(p, AB.BURROW)) && canCtl && !p.crouch) {
+  // (DOWN crouches whoever can slide, a moment before this is reached: diving into the soil underfoot works from there too, if there is room to stand)
+  if ((ab & M_BURROW) && (pressed & slotBit(p, AB.BURROW)) && canCtl) {
+    const cy = p.crouch ? p.y - g * (HH - CH) : p.y;
     let bx = dir, by = ud;
     if (bx === 0 && by === 0) by = g;
-    const sx = tileAt(env, Math.floor((p.x + bx * (HW + 4)) / 16), Math.floor(p.y / 16));
-    const sy = tileAt(env, Math.floor(p.x / 16), Math.floor((p.y + by * (HH + 4)) / 16));
-    if ((bx !== 0 && sx === T.SOIL) || (by !== 0 && sy === T.SOIL)) {
+    const sx = tileAt(env, Math.floor((p.x + bx * (HW + 4)) / 16), Math.floor(cy / 16));
+    const sy = tileAt(env, Math.floor(p.x / 16), Math.floor((cy + by * (HH + 4)) / 16));
+    if (((bx !== 0 && sx === T.SOIL) || (by !== 0 && sy === T.SOIL)) && tryStand(p, env)) {
       if (!(bx !== 0 && sx === T.SOIL)) bx = 0;
       if (!(by !== 0 && sy === T.SOIL)) by = 0;
       p.burrow = 1; p.bT = 9; p.bdx = bx; p.bdy = by;
-      p.dashT = 0; p.slam = 0; p.glide = 0; p.cling = 0; p.ram = 0; p.ground = 0; p.coy = 0;
+      p.dashT = 0; p.slam = 0; p.glide = 0; p.cling = 0; p.ram = 0; p.ground = 0; p.coy = 0; p.slideT = 0;
       if (ev) ev.push({ k: 'burrow', x: p.x, y: p.y });
       stepBurrow(p, inp, dir, env, ev);
       return;

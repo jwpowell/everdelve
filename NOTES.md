@@ -13,7 +13,10 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   - `gentime.ts [N] | --seed=TEXT` — does generation end: N seeds of every shape (typed, odd, `BODY-CODE` pools), each in a
     worker killed past 5 s; exits 1 on any slow, hung or throwing seed. **Run after changing `src/gen` or the unlock pool.**
   - `verify.ts N [prefix] [--quick]` — per-seed proof with real physics (rooms walkable, obstacles pass/blocked/return).
-  - `fight.ts N [prefix] [--weapon=k] [--mods=a,b] [--trace=SEED:ROOM]` — the fight bot against every arena and boss of N worlds.
+  - `fight.ts N [prefix] [--weapon=k] [--mods=a,b] [--trace=SEED:ROOM]` — the fight bot against every arena and boss of N worlds;
+    also lists any fight won in under 3 s.
+  - `shock.ts [N] [prefix] [--step=6] [--trace=SEED:ROOM:COLUMN]` — every boss floor shock, started with the player on every sixth
+    column: the bot must reach the refuge and take no hit (exits 1 on any). **Run after changing floor shocks, boss rooms or the bot.**
   - `play.ts N [prefix] [--trace=SEED]` — the whole-run bot: walks, fights, collects, beats the final boss. (`REC=frame` dumps
     inputs to `out/SEED.inputs.json`; `replay.ts SEED` replays them.)
   - `rooms.ts SEED [room]` — a seed's abilities, bestiary, bosses, loot; ASCII of one room. `pooltest.ts` — limited-pool worlds.
@@ -23,7 +26,8 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
     (add `x=20&y=14` to stand on that tile; room by id, or `boss`, `boss:1`, `arena`, `final`, `shrine`, `biome:forge`; the fight bot plays `frames` first), and
     sheets: `sheet=foes | bosses | tiles | player | pickups`. Also reports the draw cost per frame.
   - `stress.ts [--quick]` — every weapon with every modifier set (1–3): crashes, time against a plain Needle, lost fights,
-    sim cost with the trigger held. Writes `out/stress.json`.
+    sim cost with the trigger held (average from the clock around blocks of 60 steps, worst single step timed on its own).
+    Writes `out/stress.json`.
   - `fullrun.ts SEED...` — the bot plays the seed in Node, its inputs are replayed in the built page (`Everdelve.html`,
     headless Chrome) through the page's own step function; passes only if the page ends frame-for-frame where the bot did
     and shows the victory screen. Screenshots along the way in `out/run-SEED-NN.png`. (Run `node build.mjs` first.)
@@ -91,6 +95,15 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
 - Floor shocks (boss attack keyed to Drift, Wallkick, Claws, Tether, Burrow): hurt anyone standing on anything, so the
   renderer marks every surface; the warning lasts at least as long as the walk to the nearest wall/ring/soil bed; the live
   window (46 frames, 66 in low gravity) is just longer than a plain jump; bosses with a floor shock hover or hang.
+- Fight rooms (`tools/fightroom.ts`, run by `verify.ts`): both waves always hold `waveSize` enemies, and every floor shock has its
+  refuge in the room (Burrow bosses get soil beds cut or raised in each stretch of floor). A wave shows itself for 40 frames
+  before it acts or hurts. Knockback stops at walls (a drifter pushed into one could be neither hit nor left behind).
+- Burrow works from a crouch with room to stand (DOWN crouches first once you can slide); an inverted player on the ceiling aims
+  DOWN into the room, as an upright one aims UP.
+- The fight bot re-decides every 5 frames, so a delayed plan always looks as good started later. Score sooner above later, and never
+  let a hit, a kill or a new boss phase leave the plan that causes it looking worse than waiting.
+- The whole-run bot plans to the door in one search; when that is too much to see at once and an obstacle lies between, it plans to
+  the obstacle's near mouth, then its far one, then on (rather than searching longer).
 - Modifiers must never make a weapon much worse: bursting shots that also pierce burst at each hit and carry on; ghost
   charges (nothing to land on) go off near a target. `stress.ts` lists the slowest loadouts; nothing should be over ~x1.5.
 - Bosses: every third action is a sweep keyed to the lobe's ability (over/through/under/above/floor) or armour that only

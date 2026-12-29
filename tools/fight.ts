@@ -68,6 +68,8 @@ async function main() {
   const leftTally = new Map<string, number>();
   for (const r of res) if (!r.win && !r.dead) for (const n of new Set(r.left)) leftTally.set(n, (leftTally.get(n) ?? 0) + 1);
   if (leftTally.size) console.log('left standing at timeouts: ' + [...leftTally].sort((a, b) => b[1] - a[1]).map(([n, c]) => `${n} x${c}`).join(', '));
+  const quick = res.filter(r => r.win && r.frames < 180); // a fight won in under three seconds is no fight
+  console.log(`won in under 3 s: ${quick.length}${quick.length ? '  ' + quick.slice(0, 8).map(r => `${r.seed}:${r.room} ${(r.frames / 60).toFixed(1)} s`).join(', ') : ''}`);
   const wins = res.filter(r => r.win).length;
   console.log(`total: ${wins}/${res.length} won, ${(res.reduce((s, r) => s + r.ms, 0) / 1000 / res.length).toFixed(1)} s cpu per fight`);
 }

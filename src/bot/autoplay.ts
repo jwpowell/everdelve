@@ -5,6 +5,7 @@ import { clonePlayer, stepPlayer, isSettled } from '../sim/player';
 import { IN } from '../core/consts';
 import { search, Rect } from './search';
 import { exitGoal, routeRooms } from './walker';
+import { mouthCells, cellRect } from './roomcheck';
 import { fightInput, newFightBot, FightBot } from './fighter';
 import { los } from '../sim/combat';
 import { MAX_MODS } from '../sim/arms';
@@ -97,8 +98,20 @@ export function autoplay(run: Run, maxFrames = 60 * 60 * 50, hooks?: PlayHooks):
       ({ goal, bounds } = exitGoal(r, d)); what = 'door';
     }
     const needStand = pick !== null && (pick.kind === 'mod' || pick.kind === 'weapon');
-    const plan = search(run.env, [clonePlayer(run.player)], { goal, bounds: bounds ?? { x0: 0, y0: 0, x1: r.w * 16 - 0.01, y1: r.h * 16 - 0.01 }, needGround: needStand, upright: true, guided: true, weight: 2, wantPath: true, maxStates: 2500000 });
+    const box = bounds ?? { x0: 0, y0: 0, x1: r.w * 16 - 0.01, y1: r.h * 16 - 0.01 };
+    let plan = search(run.env, [clonePlayer(run.player)], { goal, bounds: box, needGround: needStand, upright: true, guided: true, weight: 2, wantPath: true, maxStates: 2500000 });
     res.plans++; res.states += plan.states;
+    // Too much to see in one go, with an obstacle still to cross: walk to its near mouth, then through it, then think about the rest.
+    if (!plan.ok && plan.capped && r.gate && isSettled(run.player)) {
+      const m = mouthCells(r, r.gate), side = (x: number) => (x < (r.gate!.ox + r.gate!.stamp.w / 2) * 16) !== r.gate!.mirrored; // true = the near side
+      const near = cellRect(r, m.near), here = side(run.player.x);
+      if (here && !side((goal.x0 + goal.x1) / 2)) for (const leg of [cellRect(r, m.far), near]) {
+        if (leg === near && Math.abs(run.player.x - (near.x0 + near.x1) / 2) < 12 && Math.abs(run.player.y - (near.y0 + near.y1) / 2) < 20) break; // (there already)
+        const part = search(run.env, [clonePlayer(run.player)], { goal: leg, bounds: box, needGround: true, upright: true, guided: true, weight: 2, wantPath: true, maxStates: 2500000 });
+        res.plans++; res.states += part.states;
+        if (part.ok && part.path && part.path.length) { plan = part; what = leg === near ? 'obstacle' : 'far side'; pick = null; break; }
+      }
+    }
     if (hooks?.onPlan) hooks.onPlan(run, what, plan.ok, plan.states, plan.path ? plan.path.length : -1);
     if (!plan.ok || !plan.path) {
       // a plan made in mid-air (just through a door, say) proves nothing: come to rest and think again

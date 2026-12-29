@@ -2,7 +2,8 @@
 //   node run.mjs tools/stress.ts [--seeds=12] [--triples=2] [--quick]
 // For each loadout the bot fights the arenas and bosses of one seed (rotating through the seeds), and the
 // time taken is compared with the same fight fought with a plain Needle. A second pass holds the trigger
-// down in the largest room to find the worst frame cost and the most shots alive at once.
+// down for thirty seconds against the last boss, in its room (the largest), to find the worst frame cost and
+// the most shots alive at once: the player stays in the room and the boss is kept alive, in its last form.
 import { generateWorld } from '../src/gen/worldgen';
 import { newRun, setLoadout, stepRun } from '../src/sim/run';
 import { arriveAt } from '../src/bot/arrive';
@@ -14,10 +15,10 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 
 interface Job { seed: string; weapon: number; mods: number[]; rooms: number; spam: boolean; }
 interface Fight { room: number; kind: string; win: boolean; dead: boolean; frames: number; hurt: number; stepMs: number; worstMs: number; shots: number; }
-interface Res { job: Job; fights: Fight[]; error: string; spamMs: number; spamWorst: number; spamShots: number; }
+interface Res { job: Job; fights: Fight[]; error: string; spamMs: number; spamWorst: number; spamShots: number; spamMean: number; /* shots alive on average */ }
 
 function one(job: Job): Res {
-  const res: Res = { job, fights: [], error: '', spamMs: 0, spamWorst: 0, spamShots: 0 };
+  const res: Res = { job, fights: [], error: '', spamMs: 0, spamWorst: 0, spamShots: 0, spamMean: 0 };
   try {
     const w = generateWorld(job.seed);
     let rooms = w.rooms.filter(r => r.arena);
@@ -46,15 +47,30 @@ function one(job: Job): Res {
       const run = newRun(w);
       setLoadout(run, job.weapon, job.mods);
       arriveAt(run, fin.id);
-      let sum = 0, n = 0;
-      for (let f = 0; f < 1800 && !run.over; f++) {
-        run.player.hp = run.player.maxHp; run.player.inv = 2;
-        const ph = Math.floor(f / 45) % 6;
-        const inp = IN.FIRE | (ph === 0 ? IN.L : ph === 1 ? IN.U : ph === 2 ? IN.R : ph === 3 ? IN.R | IN.U : ph === 4 ? IN.D | IN.JUMP : IN.L | IN.U) | (f % 50 === 0 ? IN.JUMP : 0);
-        const t = performance.now(); stepRun(run, inp); const d = performance.now() - t;
-        if (f > 60) { sum += d; n++; if (d > res.spamWorst) res.spamWorst = d; }
-        const c = run.ps.length + run.es.length; if (c > res.spamShots) res.spamShots = c;
-      }
+      // The average comes from the clock around whole blocks of steps, so that reading the clock (about as long as an
+      // idle step) is not part of it; only the worst single step is timed step by step, on a second pass.
+      const drive = (each: (f: number, inp: number) => void) => {
+        const W = fin.w * 16;
+        let dir = IN.R as number;
+        for (let f = 0; f < 1800; f++) {
+          const p = run.player, boss = run.foes.find(q => q.boss >= 0);
+          p.hp = p.maxHp; p.inv = 2;
+          if (boss) boss.hp = Math.max(boss.hp, boss.maxHp * (boss.phase >= 2 ? 0.25 : 0));
+          if (p.x < 90) dir = IN.R; else if (p.x > W - 90) dir = IN.L;
+          const ph = Math.floor(f / 45) % 6;
+          each(f, IN.FIRE | (ph === 0 ? dir : ph === 1 ? IN.U : ph === 2 ? dir : ph === 3 ? dir | IN.U : ph === 4 ? IN.D : dir | IN.U) | (f % 50 < 12 ? IN.JUMP : 0));
+          if (run.over || run.roomId !== fin.id) throw new Error(`the trigger test ended early: over ${run.over}, room ${run.roomId}, frame ${f}`);
+        }
+      };
+      let sum = 0, n = 0, shots = 0, t0 = performance.now();
+      drive((f, inp) => {
+        if (f % 60 === 0) t0 = performance.now();
+        stepRun(run, inp);
+        if (f % 60 === 59 && f > 120) { sum += performance.now() - t0; n += 60; }
+        const c = run.ps.length + run.es.length; shots += c; if (c > res.spamShots) res.spamShots = c;
+      });
+      res.spamMean = shots / 1800;
+      drive((f, inp) => { const t = performance.now(); stepRun(run, inp); const d = performance.now() - t; if (f > 60 && d > res.spamWorst) res.spamWorst = d; });
       res.spamMs = sum / Math.max(1, n);
     }
   } catch (e) { res.error = String((e as Error).stack ?? e); }
@@ -87,7 +103,7 @@ async function main() {
   for (let weapon = 0; weapon < NW; weapon++) for (const mods of sets) jobs.push({ seed: seeds[k++ % nSeeds], weapon, mods, rooms: mods.length === 3 ? tripleRooms : 0, spam: true });
   for (let weapon = 0; weapon < NW; weapon++) jobs.push({ seed: seeds[0], weapon, mods: [], rooms: 1, spam: true });
   let lastPrint = Date.now();
-  const res = await runPool<Job, Res>(jobs, { onResult: (_i, _r, done) => { if (Date.now() - lastPrint > 60000) { lastPrint = Date.now(); console.log(`  ${done}/${jobs.length} loadouts, ${((Date.now() - t0) / 60000).toFixed(1)} min`); } }, onCrash: (job, why) => ({ job, fights: [], error: 'worker died: ' + why, spamMs: 0, spamWorst: 0, spamShots: 0 }) });
+  const res = await runPool<Job, Res>(jobs, { onResult: (_i, _r, done) => { if (Date.now() - lastPrint > 60000) { lastPrint = Date.now(); console.log(`  ${done}/${jobs.length} loadouts, ${((Date.now() - t0) / 60000).toFixed(1)} min`); } }, onCrash: (job, why) => ({ job, fights: [], error: 'worker died: ' + why, spamMs: 0, spamWorst: 0, spamShots: 0, spamMean: 0 }) });
   const all = [...base, ...res];
   const fights = all.flatMap(r => r.fights.map(f => ({ ...f, job: r.job, ratio: f.win ? f.frames / (needle.get(r.job.seed + ':' + f.room) ?? f.frames) : NaN })));
   console.log(`${all.length} loadouts, ${fights.length} fights, ${((Date.now() - t0) / 60000).toFixed(1)} min`);
@@ -125,11 +141,11 @@ async function main() {
   // ---- slowdown ----
   const spam = res.filter(r => !r.error && r.spamMs > 0);
   const bySpam = spam.slice().sort((a, b) => b.spamMs - a.spamMs);
-  console.log(`\ntrigger held for 30 s in the largest room: average sim step ${avg(spam.map(r => r.spamMs)).toFixed(3)} ms; a frame has 16.7 ms`);
-  for (const r of bySpam.slice(0, 8)) console.log(`  ${r.spamMs.toFixed(3)} ms avg, ${r.spamWorst.toFixed(2)} ms worst, ${r.spamShots} shots alive: ${name(r.job)}`);
+  console.log(`\ntrigger held for 30 s in the largest room: average sim step ${(1000 * avg(spam.map(r => r.spamMs))).toFixed(1)} us with ${avg(spam.map(r => r.spamMean)).toFixed(0)} shots alive, worst single step ${Math.max(...spam.map(r => r.spamWorst)).toFixed(2)} ms; a frame has 16.7 ms`);
+  for (const r of bySpam.slice(0, 8)) console.log(`  ${(1000 * r.spamMs).toFixed(1)} us avg, ${r.spamWorst.toFixed(2)} ms worst, ${r.spamMean.toFixed(0)} shots alive (${r.spamShots} at most): ${name(r.job)}`);
   const byWorst = fights.slice().sort((a, b) => b.worstMs - a.worstMs);
-  console.log(`in fights: average step ${avg(fights.map(f => f.stepMs)).toFixed(3)} ms; worst single steps:`);
-  for (const f of byWorst.slice(0, 5)) console.log(`  ${f.worstMs.toFixed(2)} ms (avg ${f.stepMs.toFixed(3)}, ${f.shots} shots): ${name(f.job)} ${f.job.seed}:${f.room}`);
+  console.log(`in fights: average step ${(1000 * avg(fights.map(f => f.stepMs))).toFixed(1)} us; worst single steps:`);
+  for (const f of byWorst.slice(0, 5)) console.log(`  ${f.worstMs.toFixed(2)} ms (avg ${(1000 * f.stepMs).toFixed(1)} us, ${f.shots} shots): ${name(f.job)} ${f.job.seed}:${f.room}`);
   const mostShots = spam.slice().sort((a, b) => b.spamShots - a.spamShots)[0];
   if (mostShots) console.log(`most shots alive: ${mostShots.spamShots} (${name(mostShots.job)})`);
   mkdirSync('out', { recursive: true });
