@@ -72,15 +72,15 @@ export function buildGun(weapon: number, modList: number[]): Gun {
   };
   const beam = (w.flags & SF.BEAM) !== 0;
   if (has(MOD.SPLIT)) { g.split = 2; g.dmg *= 0.9; }
-  if (has(MOD.PIERCE)) { g.pierce += 2; g.dmg *= 0.88; }
-  if (has(MOD.PHASE)) { g.phase = 1; g.dmg *= 0.75; g.life *= 0.85; }
+  if (has(MOD.PIERCE)) { g.pierce += 2; g.dmg *= 0.92; }
+  if (has(MOD.PHASE)) { g.phase = 1; g.dmg *= 0.85; g.life *= 0.9; }
   if (has(MOD.RICOCHET)) { g.bounce = 3; g.life *= 1.25; }
   if (has(MOD.TWIN)) { g.twin = 1; g.dmg *= 0.62; }
   if (has(MOD.BURST)) { g.burst = 2; g.cd *= beam ? 1 : 2.2; if (beam) g.dmg *= 1.3; }
   if (has(MOD.HEAVY)) { g.dmg *= 1.9; g.speed *= 0.72; g.r *= 1.5; g.cd *= 1.5; g.kb = 2.2; g.blast *= 1.25; }
   if (has(MOD.RAPID)) { g.cd *= 0.6; g.dmg *= 0.72; }
   if (has(MOD.HOMING)) { g.homing = Math.max(g.homing * 1.6, 0.055); g.speed *= 0.86; }
-  if (has(MOD.CHILL)) { g.chill = 110; g.dmg *= 0.92; }
+  if (has(MOD.CHILL)) { g.chill = 110; g.dmg *= 0.95; }
   if (has(MOD.VOLATILE)) { if (g.blast > 0) { g.blast *= 1.35; } else { g.blast = 15; g.blastDmg = 0.55; } g.cd *= 1.15; }
   if (has(MOD.RECOIL)) { g.recoil = Math.max(0.55, w.kick) * (beam ? 0.5 : 1.25); g.dmg *= 1.25; }
   if (has(MOD.PLUMB)) { g.grav += 0.11; g.dmg *= 1.4; if (!(g.flags & SF.MELEE)) g.life *= 1.3; }

@@ -408,12 +408,22 @@ function stepPlayerShots(run: Run): void {
         }
         s.x = nx; s.y = ny;
         if (s.x < -24 || s.y < -24 || s.x > env.w * 16 + 24 || s.y > env.h * 16 + 24) { ps.splice(i, 1); dead = false; s.life = -999; break; }
+        // a charge that passes through walls has nothing to land on: it goes off when it comes close to something
+        if (s.phase && s.blast > 0 && s.blastDmg >= 1 && s.t > 6) {
+          const near = s.blast * 0.45;
+          for (const f of run.foes) if (f.hp > 0 && Math.abs(f.x - s.x) < f.hw + near && Math.abs(f.y - s.y) < f.hh + near) { dead = true; break; }
+          if (dead) break;
+        }
         for (const f of run.foes) {
           if (f.hp <= 0 || f.id === s.hitA || f.id === s.hitB) continue;
           if (Math.abs(f.x - s.x) < f.hw + s.r && Math.abs(f.y - s.y) < f.hh + s.r) {
             const hit = damageFoe(run, f, s.blast > 0 && s.blastDmg >= 1 ? 0.01 : s.dmg, s.vx, 0, s.chill, s.kb, s.vy);
             s.hitB = s.hitA; s.hitA = f.id; s.hitT = 14;
-            if (s.blast > 0) { dead = true; break; }
+            if (s.blast > 0) {
+              // a shot that bursts and also carries on through what it hits bursts at each thing and keeps going
+              if (s.pierce > 0 && hit) { s.pierce--; blast(run, s.x, s.y, s.blast, s.dmg * s.blastDmg, 0, s.chill); continue; }
+              dead = true; break;
+            }
             if (!hit && !melee) { if (s.bounce > 0) { s.bounce--; s.vx = -s.vx; } else { dead = true; } break; }
             if (s.pierce > 0) s.pierce--; else { dead = true; break; }
           }

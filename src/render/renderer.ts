@@ -42,12 +42,14 @@ export class Renderer {
   private vig: HTMLCanvasElement | null = null;
   private lit = 0; // how dark the current room is drawn (eases in and out between rooms)
   private liveAnims: Anim[][] = [];
+  private lastFrame = -1;
 
   constructor(public canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d', { alpha: false })!;
     for (let i = 0; i < 44; i++) this.motes.push({ x: h2(i, 1) * 512, y: h2(i, 2) * 288, s: 0.4 + h2(i, 3) * 0.6, p: h2(i, 4) * 6.283 });
   }
-  setRun(run: Run): void { this.run = run; this.chunks.clear(); this.depth.clear(); this.prevRoom = -1; this.fx.clear(); stepScarf(this.scarf, run.player, true); }
+  setOptions(o: { shake: boolean; flashes: boolean }): void { this.opts.shake = o.shake; this.opts.flashes = o.flashes; }
+  setRun(run: Run): void { this.run = run; this.lastFrame = -1; this.chunks.clear(); this.depth.clear(); this.prevRoom = -1; this.fx.clear(); stepScarf(this.scarf, run.player, true); }
   resize(): void {
     // Drawn at the screen's own resolution up to 1080p; beyond that the picture is scaled up by the browser
     // (4K would cost four times the fill and hundreds of megabytes of cached terrain for no visible gain).
@@ -67,9 +69,12 @@ export class Renderer {
     const run = this.run!;
     const skin = SKINS[run.room.biome] ?? SKINS[0];
     let redraw = false;
-    for (const e of run.events) if (e.k === 'plate' || e.k === 'break' || e.k === 'lock' || e.k === 'cleared') redraw = true;
+    // a frozen run (the moment after death or victory) keeps its last events: they are played once only
+    const fresh = run.frame !== this.lastFrame;
+    this.lastFrame = run.frame;
+    if (fresh) for (const e of run.events) if (e.k === 'plate' || e.k === 'break' || e.k === 'lock' || e.k === 'cleared') redraw = true;
     if (redraw) this.invalidate(run.roomId);
-    this.fx.events(run.events, skin, run.player.x, run.player.y);
+    if (fresh) this.fx.events(run.events, skin, run.player.x, run.player.y);
     this.fx.step();
     if (run.transition || this.prevRoom !== run.roomId) { this.prevRoom = run.roomId; this.px = run.player.x; this.py = run.player.y; this.snapCamera(); stepScarf(this.scarf, run.player, true); this.fx.clear(); this.fx.fade = 1; }
     else stepScarf(this.scarf, run.player, false);
