@@ -10,6 +10,8 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
     **Re-run after any change to player physics or obstacle geometry** (env ≈ 15–20 min on 30 threads, atlas 30 s, audit 10 s).
   - `gentest.ts N [seed bad|ids]` — layout/interior shake-out, ASCII dumps.
   - `worlds.ts N` — generation stats and discard reasons.
+  - `gentime.ts [N] | --seed=TEXT` — does generation end: N seeds of every shape (typed, odd, `BODY-CODE` pools), each in a
+    worker killed past 5 s; exits 1 on any slow, hung or throwing seed. **Run after changing `src/gen` or the unlock pool.**
   - `verify.ts N [prefix] [--quick]` — per-seed proof with real physics (rooms walkable, obstacles pass/blocked/return).
   - `fight.ts N [prefix] [--weapon=k] [--mods=a,b] [--trace=SEED:ROOM]` — the fight bot against every arena and boss of N worlds.
   - `play.ts N [prefix] [--trace=SEED]` — the whole-run bot: walks, fights, collects, beats the final boss. (`REC=frame` dumps
