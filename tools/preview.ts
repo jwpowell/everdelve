@@ -11,7 +11,7 @@ const shots = args.filter(a => !a.startsWith('--')).map(a => { const i = a.index
 mkdirSync('out', { recursive: true }); mkdirSync('.cache/chrome', { recursive: true });
 const r = await build({ entryPoints: ['src/render/preview.ts'], bundle: true, format: 'iife', target: 'es2022', write: false, logLevel: 'warning', loader: { '.json': 'json' } });
 writeFileSync('out/preview.html', `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style><canvas id="c"></canvas><script>${r.outputFiles[0].text.replace(/<\/script/g, '<\\/script')}</script>`);
-const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: true, userDataDir: resolve('.cache/chrome'), args: ['--no-sandbox', '--hide-scrollbars', '--mute-audio', `--window-size=${size[0]},${size[1]}`] });
+const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: true, userDataDir: resolve('.cache/chrome'), args: ['--no-sandbox', '--hide-scrollbars', '--mute-audio', `--window-size=${size[0]},${size[1]}`, ...(args.includes('--gpu') ? ['--enable-gpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist'] : [])] });
 try {
   for (const s of shots) {
     const page = await browser.newPage();

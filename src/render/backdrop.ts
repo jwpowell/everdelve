@@ -7,9 +7,11 @@ export const BACK_W = 768, BACK_H = 384; // world px of one tileable layer
 
 function layer(skin: Skin, far: boolean, scale: number, seed: number): HTMLCanvasElement {
   const c = document.createElement('canvas');
-  c.width = Math.ceil(BACK_W * scale); c.height = Math.ceil(BACK_H * scale);
-  const g = c.getContext('2d')!;
-  g.scale(scale, scale);
+  c.width = Math.round(BACK_W * scale); c.height = Math.round(BACK_H * scale);
+  // the far layer carries the sky too and is opaque: one plain copy fills the screen
+  const g = c.getContext('2d', { alpha: !far })!;
+  g.scale(c.width / BACK_W, c.height / BACK_H);
+  if (far) { const gr = g.createLinearGradient(0, 0, 0, BACK_H); gr.addColorStop(0, skin.sky0); gr.addColorStop(0.75, skin.sky1); gr.addColorStop(1, skin.sky1); g.fillStyle = gr; g.fillRect(0, 0, BACK_W, BACK_H); }
   const col = far ? skin.far : skin.mid;
   g.fillStyle = col; g.strokeStyle = col;
   const R = (i: number, s = 0) => h2(i, far ? 1 : 2, seed + s);
@@ -101,21 +103,20 @@ function layer(skin: Skin, far: boolean, scale: number, seed: number): HTMLCanva
 }
 
 export class Backdrop {
-  private far: HTMLCanvasElement; private mid: HTMLCanvasElement; private grad: CanvasGradient | null = null; private gradKey = '';
+  private far: HTMLCanvasElement; private mid: HTMLCanvasElement;
+  /** `scale` = device pixels per world pixel: the layers are made at screen size so drawing them is a plain copy. */
   constructor(public skin: Skin, private scale: number, seed: number) {
     this.far = layer(skin, true, scale, seed); this.mid = layer(skin, false, scale, seed + 5);
   }
   /** Fill the viewport (device px rect) for a camera at camX, camY (world px) in a room of the given world size. */
-  draw(g: G, ox: number, oy: number, vw: number, vh: number, camX: number, camY: number, roomH: number, s: number): void {
-    const key = oy + ':' + vh;
-    if (!this.grad || this.gradKey !== key) { this.grad = g.createLinearGradient(0, oy, 0, oy + vh); this.grad.addColorStop(0, this.skin.sky0); this.grad.addColorStop(1, this.skin.sky1); this.gradKey = key; }
-    g.fillStyle = this.grad; g.fillRect(ox, oy, vw, vh);
-    const span = Math.max(1, roomH - 288);
+  draw(g: G, ox: number, oy: number, vw: number, vh: number, camX: number, camY: number, roomH: number, midLayer = true): void {
+    const span = Math.max(1, roomH - 288), s = this.scale;
+    const w = this.far.width, h = this.far.height;
     for (const [img, par] of [[this.far, 0.12], [this.mid, 0.3]] as [HTMLCanvasElement, number][]) {
-      const w = BACK_W * s, h = BACK_H * s;
-      let x = -((camX * par) % BACK_W) * s; if (x > 0) x -= w;
-      const y = -(camY / span) * (BACK_H - 288) * s * (0.5 + par); // a tall room slides the layer by its spare height
-      for (let dx = x; dx < vw; dx += w) g.drawImage(img, ox + Math.round(dx), oy + Math.round(Math.max(vh - h, Math.min(0, y))), Math.ceil(w), Math.ceil(h));
+      if (img === this.mid && !midLayer) break;
+      let x = -Math.round(((camX * par) % BACK_W) * s); if (x > 0) x -= w;
+      const y = Math.round(Math.max(vh - h, Math.min(0, -(camY / span) * (BACK_H - 288) * s * (0.5 + par)))); // a tall room slides the layer by its spare height
+      for (let dx = x; dx < vw; dx += w) g.drawImage(img, ox + dx, oy + y);
     }
   }
 }

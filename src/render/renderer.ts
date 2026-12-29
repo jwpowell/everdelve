@@ -23,6 +23,12 @@ export class Renderer {
   camX = 0; camY = 0; // world px of the view's top-left
   /** player preferences, set by the settings screen */
   opts = { shake: true, flashes: true };
+  maxW = 1920; maxH = 1200;
+  /** 2 = everything; 1 = at most 720p, no vignette; 0 = at most 540p, one backdrop layer. Steps down by itself
+   *  when frames keep arriving late (a machine drawing without a graphics card), unless `autoQuality` is off. */
+  quality = 2; autoQuality = true;
+  private lastDraw = 0; private gapN = 0; private slowN = 0; private warm = 0;
+  skip = 0; // debugging: leave passes out (1 backdrop, 2 terrain, 4 actors, 8 fx+motes, 16 darkness, 32 vignette)
   fx = new Fx();
   private pcx = 0; private pcy = 0; // camera before the last step (for interpolation)
   private px = 0; private py = 0; private prevRoom = -1;
@@ -43,13 +49,18 @@ export class Renderer {
   }
   setRun(run: Run): void { this.run = run; this.chunks.clear(); this.depth.clear(); this.prevRoom = -1; this.fx.clear(); stepScarf(this.scarf, run.player, true); }
   resize(): void {
+    // Drawn at the screen's own resolution up to 1080p; beyond that the picture is scaled up by the browser
+    // (4K would cost four times the fill and hundreds of megabytes of cached terrain for no visible gain).
     const dpr = window.devicePixelRatio || 1;
-    const W = Math.max(320, Math.floor(this.canvas.clientWidth * dpr)), H = Math.max(180, Math.floor(this.canvas.clientHeight * dpr));
+    let W = this.canvas.clientWidth * dpr, H = this.canvas.clientHeight * dpr;
+    const capW = this.quality >= 2 ? this.maxW : this.quality === 1 ? 1280 : 960, capH = this.quality >= 2 ? this.maxH : this.quality === 1 ? 800 : 600;
+    const k = Math.min(1, capW / W, capH / H);
+    W = Math.max(320, Math.floor(W * k)); H = Math.max(180, Math.floor(H * k));
     this.canvas.width = W; this.canvas.height = H;
     this.ts = Math.max(4, Math.floor(Math.min(W / VIEW_TX, H / VIEW_TY)));
     this.vw = this.ts * VIEW_TX; this.vh = this.ts * VIEW_TY;
     this.ox = (W - this.vw) >> 1; this.oy = (H - this.vh) >> 1;
-    this.chunks.clear(); this.backs.clear(); this.dark = null; this.vig = null;
+    this.chunks.clear(); this.backs.clear(); this.dark = null; this.vig = null; this.warm = 90;
   }
   beforeStep(): void { if (this.run) { this.px = this.run.player.x; this.py = this.run.player.y; this.pcx = this.camX; this.pcy = this.camY; } }
   afterStep(): void {
@@ -90,7 +101,7 @@ export class Renderer {
     const anims = drawChunk(g, t, r.w, r.h, d, cx * 32, cy * 18, skin, this.ts, r.seedN & 0xffff, r.wind);
     ch = { c, anims };
     this.chunks.set(key, ch);
-    if (this.chunks.size > 14) { for (const k of this.chunks.keys()) { if (!k.startsWith(r.id + ':')) { this.chunks.delete(k); break; } } }
+    if (this.chunks.size > 8) { for (const k of this.chunks.keys()) { if (!k.startsWith(r.id + ':')) { this.chunks.delete(k); break; } } }
     return ch;
   }
 
@@ -100,6 +111,7 @@ export class Renderer {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.fillStyle = '#000'; g.fillRect(0, 0, this.canvas.width, this.canvas.height);
     if (!run) return;
+    this.pace();
     const r = run.room, ts = this.ts, s = ts / 16, p = run.player;
     const biome = BIOMES[r.biome], skin = SKINS[r.biome] ?? SKINS[0];
     if (this.prevRoom !== r.id) { this.prevRoom = r.id; this.px = p.x; this.py = p.y; this.snapCamera(); stepScarf(this.scarf, p, true); }
@@ -110,21 +122,21 @@ export class Renderer {
     g.save();
     g.beginPath(); g.rect(this.ox, this.oy, this.vw, this.vh); g.clip();
     let back = this.backs.get(r.biome);
-    if (!back) { back = new Backdrop(skin, Math.max(0.5, s * 0.5), (run.world.seedN & 0xfff) + r.biome * 31); this.backs.set(r.biome, back); }
-    back.draw(g, this.ox, this.oy, this.vw, this.vh, camX, camY, r.h * 16, s);
+    if (!back) { if (this.backs.size >= 2) this.backs.clear(); back = new Backdrop(skin, s, (run.world.seedN & 0xfff) + r.biome * 31); this.backs.set(r.biome, back); this.warm = Math.max(this.warm, 20); }
+    if (!(this.skip & 1)) back.draw(g, this.ox, this.oy, this.vw, this.vh, camX, camY, r.h * 16, this.quality > 0); else { g.fillStyle = skin.sky1; g.fillRect(this.ox, this.oy, this.vw, this.vh); }
     const cx = Math.round(camX * s), cy = Math.round(camY * s);
     // ---- world space from here: 1 unit = 1 world px ----
     g.setTransform(s, 0, 0, s, this.ox - cx, this.oy - cy);
     // things behind the terrain
     if (p.abil & (1 << AB.INVERT)) this.drawFields(g, r, time);
     // drifting motes: the air of the place (and, in wind, which way it blows); terrain covers them
-    this.drawMotes(g, skin, r, camX, camY, time);
+    if (!(this.skip & 8)) this.drawMotes(g, skin, r, camX, camY, time);
     // terrain chunks (in device px, so the cached canvases land on whole pixels)
     g.setTransform(1, 0, 0, 1, this.ox - cx, this.oy - cy);
     const c0 = Math.max(0, Math.floor(camX / 512)), c1 = Math.min(r.cw - 1, Math.floor((camX + 511.9) / 512));
     const r0 = Math.max(0, Math.floor(camY / 288)), r1 = Math.min(r.ch - 1, Math.floor((camY + 287.9) / 288));
     const live: Anim[][] = []; this.liveAnims = live;
-    for (let yy = r0; yy <= r1; yy++) for (let xx = c0; xx <= c1; xx++) { const ch = this.chunk(r, xx, yy, skin); g.drawImage(ch.c, xx * 32 * ts, yy * 18 * ts); live.push(ch.anims); }
+    for (let yy = r0; yy <= r1; yy++) for (let xx = c0; xx <= c1; xx++) { const ch = this.chunk(r, xx, yy, skin); if (!(this.skip & 2)) g.drawImage(ch.c, xx * 32 * ts, yy * 18 * ts); live.push(ch.anims); }
     g.setTransform(s, 0, 0, s, this.ox - cx, this.oy - cy);
     for (const a of live) drawAnims(g, a, time, 0);
     // ---- fixtures ----
@@ -184,10 +196,9 @@ export class Renderer {
     const wantDark = biome && biome.dark ? 1 : 0;
     this.lit += (wantDark - this.lit) * 0.2; if (Math.abs(wantDark - this.lit) < 0.01) this.lit = wantDark;
     g.setTransform(1, 0, 0, 1, 0, 0);
-    if (this.lit > 0.01) this.drawDark(g, run, r, camX, camY, s);
+    if (this.lit > 0.01 && !(this.skip & 16)) this.drawDark(g, run, r, camX, camY, s);
     // ---- screen effects ----
-    if (!this.vig) this.vig = this.makeVignette();
-    g.globalAlpha = 1 - this.lit * 0.6; g.drawImage(this.vig, this.ox, this.oy, this.vw, this.vh); g.globalAlpha = 1;
+    if (this.quality >= 2 && !(this.skip & 32)) { if (!this.vig) this.vig = this.makeVignette(); g.globalAlpha = 1 - this.lit * 0.6; g.drawImage(this.vig, this.ox, this.oy); g.globalAlpha = 1; }
     if (this.fx.flash > 0) { g.fillStyle = rgba(this.fx.flashCol, Math.min(this.opts.flashes ? 0.5 : 0.1, this.fx.flash)); g.fillRect(this.ox, this.oy, this.vw, this.vh); }
     if (this.fx.fade > 0) { g.fillStyle = `rgba(0,0,0,${this.fx.fade})`; g.fillRect(this.ox, this.oy, this.vw, this.vh); }
     g.restore();
@@ -236,13 +247,27 @@ export class Renderer {
     }
   }
 
-  private makeVignette(): HTMLCanvasElement {
-    const c = document.createElement('canvas'); c.width = 256; c.height = 144;
+  private makeVignette(): HTMLCanvasElement { // made at screen size: drawing it is a plain copy
+    const c = document.createElement('canvas'); c.width = this.vw; c.height = this.vh;
     const q = c.getContext('2d')!;
+    q.scale(this.vw / 256, this.vh / 144);
     const gr = q.createRadialGradient(128, 72, 60, 128, 72, 160);
     gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.42)');
     q.fillStyle = gr; q.fillRect(0, 0, 256, 144);
     return c;
+  }
+
+  /** Watch how often frames come late and give up detail before giving up smoothness. */
+  private pace(): void {
+    const now = performance.now(), gap = now - this.lastDraw;
+    this.lastDraw = now;
+    if (this.warm > 0) { this.warm--; return; }
+    if (gap > 250) return; // the tab was away
+    this.gapN++; if (gap > 21) this.slowN++;
+    if (this.gapN < 150) return;
+    const slow = this.slowN > 45;
+    this.gapN = this.slowN = 0;
+    if (slow && this.autoQuality && this.quality > 0) { this.quality--; this.resize(); }
   }
 
   /** The dark biome: black everywhere except round lights, the player, and anything that glows. */

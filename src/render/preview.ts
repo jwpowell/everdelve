@@ -171,6 +171,55 @@ function room(): void {
   renderer.draw(1);
 }
 
+/** Real frames: step and draw on requestAnimationFrame and time the gaps between frames. */
+function fps(n: number): Promise<void> {
+  const run: Run = newRun(world);
+  const renderer = new Renderer(canvas);
+  renderer.skip = +(q.get('skip') ?? 0);
+  if (q.get('quality')) { renderer.quality = +q.get('quality')!; renderer.autoQuality = false; }
+  if (q.get('auto') === '0') renderer.autoQuality = false;
+  if (q.get('max')) { const [mw, mh] = q.get('max')!.split('x').map(Number); renderer.maxW = mw; renderer.maxH = mh; }
+  const rooms = world.rooms.filter(r => r.arena);
+  let ri = 0;
+  arriveAt(run, rooms[0].id); renderer.setRun(run); renderer.resize();
+  let bot = newFightBot();
+  const gaps: number[] = [], work: number[] = [];
+  let last = 0, i = 0;
+  const gl = document.createElement('canvas').getContext('webgl');
+  const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+  out.gpu = gl && ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'none';
+  out.canvas = [canvas.width, canvas.height];
+  return new Promise(res => {
+    const tick = (t: number) => {
+      if (last) gaps.push(t - last);
+      last = t;
+      const t0 = performance.now();
+      // the bot is far dearer than a player's keypresses, so it only decides every few frames here
+      const inp = i % 3 === 0 ? (tickInp = fightInput(run, bot)) : tickInp;
+      renderer.beforeStep(); stepRun(run, inp); renderer.afterStep();
+      if (run.over || run.fight.state === 3 || i % 600 === 599) { ri = (ri + 1) % rooms.length; const fresh = newRun(world); Object.assign(run, fresh); arriveAt(run, rooms[ri].id); renderer.setRun(run); bot = newFightBot(); }
+      const t1 = performance.now();
+      renderer.draw(1);
+      // reading a pixel back forces the frame to be finished now, so its cost is counted
+      if (q.get('sync')) renderer.ctx.getImageData(10, 10, 1, 1);
+      work.push(performance.now() - t1); void t0;
+      if (++i < n) requestAnimationFrame(tick); else {
+        gaps.sort((a, b) => a - b); work.sort((a, b) => a - b);
+        const avg = (a: number[]) => a.reduce((s2, x) => s2 + x, 0) / a.length;
+        out.frames = n; out.gapAvg = +avg(gaps).toFixed(2); out.gapP99 = +gaps[Math.floor(gaps.length * 0.99)].toFixed(2); out.gapMax = +gaps[gaps.length - 1].toFixed(2);
+        out.quality = renderer.quality; out.canvasEnd = [canvas.width, canvas.height];
+        out.over20 = gaps.filter(x => x > 20).length; out.drawAvg = +avg(work).toFixed(2); out.drawP99 = +work[Math.floor(work.length * 0.99)].toFixed(2); out.drawMax = +work[work.length - 1].toFixed(2);
+        res();
+      }
+    };
+    requestAnimationFrame(tick);
+  });
+}
+let tickInp = 0;
+
+const done = () => { (window as unknown as { __out: unknown }).__out = out; (window as unknown as { __ready: boolean }).__ready = true; };
+if (q.get('fps')) fps(+q.get('fps')!).catch(e => { out.error = String(e.stack ?? e); }).then(done);
+else {
 try { const sh = q.get('sheet'); if (sh === 'tiles') tilesSheet(); else if (sh === 'player') playerSheet(); else if (sh === 'pickups') pickupSheet(); else if (sh) sheet(sh); else room(); } catch (e) { out.error = String((e as Error).stack ?? e); }
-(window as unknown as { __out: unknown; __ready: boolean }).__out = out;
-(window as unknown as { __ready: boolean }).__ready = true;
+done();
+}
