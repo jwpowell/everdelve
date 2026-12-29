@@ -7,7 +7,7 @@ import { Foe, Mount, Shot, Haz, HZ, WIND } from '../sim/combat';
 import { FoeType, BossDef, BODY, MOVE, ATK, TRIG, DEF, CHASSIS, ARMOR, SWEEP } from '../sim/foes';
 import { PickupDef } from '../gen/types';
 import { SF } from '../sim/arms';
-import { AB } from '../core/consts';
+import { AB, T, SOLID_T } from '../core/consts';
 import { Skin, C, rgba, glow, rr, poly, mixHex } from './palette';
 
 type G = CanvasRenderingContext2D;
@@ -530,22 +530,33 @@ export function drawHaz(g: G, h: Haz, run: Run, time: number): void {
       }
       break;
     }
-    case HZ.FLOOR: {
-      const live = h.t > h.warn;
-      if (!live) {
-        const k = h.t / Math.max(1, h.warn), blink = 0.5 + 0.5 * Math.sin(h.t * (0.18 + k * 0.6));
-        g.fillStyle = rgba(C.haz, 0.25 + 0.5 * blink); g.fillRect(h.x, h.y - 2.5, h.x2 - h.x, 2.5);
-        g.fillStyle = rgba(C.haz, 0.5 + 0.5 * blink);
-        for (let x = h.x + 12; x < h.x2 - 6; x += 30) poly(g, [x - 4, h.y - 5 - k * 3, x + 4, h.y - 5 - k * 3, x, h.y - 11 - k * 5]), g.fill();
-        // a bar that fills as the moment comes
-        g.fillStyle = rgba(C.hazHot, 0.9); g.fillRect(h.x, h.y - 1, (h.x2 - h.x) * k, 1);
-      } else {
-        g.fillStyle = C.haz; g.fillRect(h.x, h.y - 4, h.x2 - h.x, 4);
-        g.strokeStyle = C.hazHot; g.lineWidth = 1; g.beginPath();
-        for (let x = h.x; x < h.x2; x += 6) g.lineTo(x, h.y - 3 - ((Math.sin(x * 12.9898 + time * 3.1) * 43758.5453) % 1 + 1) % 1 * 9);
-        g.stroke();
-        glow(g, (h.x + h.x2) / 2, h.y, Math.min(120, (h.x2 - h.x) / 2), C.haz, 0.25);
+    case HZ.FLOOR: { // every surface that can be stood on goes live, so every one of them is marked
+      const live = h.t > h.warn, env = run.env, t = env.t, W = env.w;
+      const k = live ? 1 : h.t / Math.max(1, h.warn), blink = 0.5 + 0.5 * Math.sin(h.t * (0.18 + k * 0.6));
+      const c0 = Math.max(0, Math.floor(h.x / 16)), c1 = Math.min(W - 1, Math.floor((h.x2 - 1) / 16));
+      const footing = (v: number) => SOLID_T[v] === 1 || v === T.ONEWAY;
+      for (let ty = 1; ty < env.h; ty++) {
+        for (let tx = c0; tx <= c1; tx++) {
+          const v = t[ty * W + tx];
+          if (!footing(v) || SOLID_T[t[(ty - 1) * W + tx]] === 1) continue;
+          let e = tx;
+          while (e + 1 <= c1 && footing(t[ty * W + e + 1]) && SOLID_T[t[(ty - 1) * W + e + 1]] !== 1) e++;
+          const x0 = tx * 16, x1 = (e + 1) * 16, y = ty * 16;
+          if (!live) {
+            g.fillStyle = rgba(C.haz, 0.25 + 0.5 * blink); g.fillRect(x0, y - 2.5, x1 - x0, 2.5);
+            g.fillStyle = rgba(C.haz, 0.5 + 0.5 * blink);
+            for (let x = x0 + 8; x < x1 - 2; x += 32) { poly(g, [x - 4, y - 5 - k * 3, x + 4, y - 5 - k * 3, x, y - 11 - k * 5]); g.fill(); }
+            g.fillStyle = rgba(C.hazHot, 0.9); g.fillRect(x0, y - 1, (x1 - x0) * k, 1); // fills as the moment comes
+          } else {
+            g.fillStyle = C.haz; g.fillRect(x0, y - 4, x1 - x0, 4);
+            g.strokeStyle = C.hazHot; g.lineWidth = 1; g.beginPath();
+            for (let x = x0; x <= x1; x += 6) g.lineTo(x, y - 3 - ((Math.sin(x * 12.9898 + time * 3.1) * 43758.5453) % 1 + 1) % 1 * 9);
+            g.stroke();
+          }
+          tx = e;
+        }
       }
+      if (live) glow(g, (h.x + h.x2) / 2, h.y, Math.min(120, (h.x2 - h.x) / 2), C.haz, 0.25);
       break;
     }
     default: { // shock wave running along the floor
