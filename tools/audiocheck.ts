@@ -3,7 +3,7 @@
 // offset, endless, mislevelled or alike where it must differ. Writes WAVs to out/audio for ears.
 //   node run.mjs tools/audiocheck.ts [--no-wav] [--quick] [--only=sfx|music|mix]
 import puppeteer from 'puppeteer-core';
-import { mkdirSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readdirSync, readFileSync, existsSync } from 'node:fs';
 import { AudioEngine, SOUND_EVENTS } from '../src/audio/audio';
 import type { Stats, Harness } from '../src/audio/harness';
 
@@ -66,10 +66,12 @@ try {
     if (ends && s.tail > 0.002) fail(`${name}: something is left hanging at the end (${s.tail.toFixed(4)})`);
   };
 
+  let sfxRes: { name: string; cls: string; group: string; s: Stats }[] = [], musRes: { name: string; kind: string; biome: string; s: Stats }[] = [];
+
   // ------------------------------------------------------------ effects
   if (!only || only === 'sfx') {
     const names: { name: string; cls: string; group: string }[] = await call('sfxNames');
-    const res: { name: string; cls: string; group: string; s: Stats }[] = [];
+    const res: { name: string; cls: string; group: string; s: Stats }[] = []; sfxRes = res;
     for (let i = 0; i < names.length; i++) {
       const r = await call('sfx', i, !noWav);
       saveWav(`out/audio/sfx/${r.name}.wav`, r.wav);
@@ -89,17 +91,22 @@ try {
       if (Math.abs(r.s.left - r.s.right) > 0.02 * Math.max(r.s.left, r.s.right) + 1e-4) fail(`${r.name}: a sound at the listener should sit in the centre (L ${r.s.left.toFixed(4)} R ${r.s.right.toFixed(4)})`);
     }
     // sounds that must be told apart by ear: every pair within a family has to differ in its loudness-and-brightness outline
-    const dist = (a: number[], b: number[]) => Math.sqrt(a.reduce((s, x, i) => s + (x - b[i]) * (x - b[i]), 0) / a.length);
+    // (compared wherever either sound has something: a short sound is not made to look like another by the silence after both)
+    const dist = (a: number[], b: number[]) => { let s = 0, n = 0; for (let i = 0; i < a.length; i++) if (a[i] !== 0 || b[i] !== 0) { n++; s += (a[i] - b[i]) * (a[i] - b[i]); } return n ? Math.sqrt(s / n) : 0; };
     console.log('\nFAMILIES   smallest difference between any two members (0 = same outline, 1 = nothing in common)');
     for (const [g, min] of [['windup', 0.12], ['sweep', 0.12], ['attack', 0.12], ['shoot', 0.12]] as [string, number][]) {
       const fam = res.filter(r => r.group === g);
-      // (how much one sound differs from itself between two plays, with its random variation: the yardstick)
-      let self = 0, who = '';
-      for (const f of fam) { const again = await call('sfx', names.findIndex(n => n.name === f.name), false, 77123); const d = dist(f.s.sig, again.stats.sig); if (d > self) { self = d; who = f.name; } }
-      let worst = 9, pair = '';
-      for (let i = 0; i < fam.length; i++) for (let j = i + 1; j < fam.length; j++) { const d = dist(fam[i].s.sig, fam[j].s.sig); if (d < worst) { worst = d; pair = `${fam[i].name} / ${fam[j].name}`; } }
-      console.log(`  ${pad(g, 8)} ${fam.length} sounds, closest pair ${pair}: ${worst.toFixed(3)}; one sound against its own next play: at most ${self.toFixed(3)} (${who}); the pair must be over ${min} and over three times that`);
-      if (worst < min || worst < self * 3) fail(`${g}: ${pair} sound too alike (${worst.toFixed(3)}, own variation ${self.toFixed(3)})`);
+      // (how much each sound differs from itself between two plays, with its random variation: the yardstick for its pairs)
+      const self: number[] = [];
+      for (const f of fam) { const again = await call('sfx', names.findIndex(n => n.name === f.name), false, 77123); self.push(dist(f.s.sig, again.stats.sig)); }
+      let worst = 9, pair = '', worstSelf = 0, bad = '';
+      for (let i = 0; i < fam.length; i++) for (let j = i + 1; j < fam.length; j++) {
+        const d = dist(fam[i].s.sig, fam[j].s.sig), own = Math.max(self[i], self[j]);
+        if (d < worst) { worst = d; pair = `${fam[i].name} / ${fam[j].name}`; worstSelf = own; }
+        if (d < min || d < own * 3) bad += `${fam[i].name} / ${fam[j].name} (${d.toFixed(3)}, own variation ${own.toFixed(3)}); `;
+      }
+      console.log(`  ${pad(g, 8)} ${fam.length} sounds, closest pair ${pair}: ${worst.toFixed(3)} (either against its own next play: ${worstSelf.toFixed(3)}); every pair must be over ${min} and over three times its own variation`);
+      if (bad) fail(`${g}: sound too alike: ${bad}`);
     }
     // priorities
     const peakOf = (n: string) => res.find(r => r.name === n)!.s.peak;
@@ -109,6 +116,11 @@ try {
     if (peakOf('hurt') < moves[moves.length - 1]) fail('being hurt must be louder than any movement sound');
     const pl = await call('placed');
     console.log(`PLACING     a sound 220 px to the right: L ${db(pl.right.left)} R ${db(pl.right.right)} dB; at the centre ${db(pl.centre.rms)} dB; 640 px to the left ${db(pl.farLeft.rms)} dB (L ${db(pl.farLeft.left)} R ${db(pl.farLeft.right)})`);
+    const lands: { biome: string; stats: Stats }[] = await call('landings');
+    console.log(`BIOME COLOUR  one landing in each biome (length to -60 dB, centroid): ` + lands.map(l => `${l.biome} ${Math.round((l.stats.end - l.stats.start) * 1000)} ms ${Math.round(l.stats.centroid)} Hz`).join(', '));
+    for (let i = 0; i < lands.length; i++) for (let j = i + 1; j < lands.length; j++) if (dist(lands[i].stats.sig, lands[j].stats.sig) < 0.02) fail(`a landing sounds the same in ${lands[i].biome} and ${lands[j].biome}`);
+    const tailOf = (b: string) => { const s = lands.find(l => l.biome === b)!.stats; return s.end - s.start; };
+    if (!(tailOf('umbra') > tailOf('gale') * 1.5)) fail('the cave must ring longer than the open wind');
     const hb: Stats = await call('heartbeat');
     console.log(`HEARTBEAT   alone: peak ${db(hb.peak)} dB, ${hb.onsets!.toFixed(2)} beats a second, ${(100 * (1 - Math.pow(10, hb.bands![0] / 10))).toFixed(0)} % of its energy above 120 Hz`);
     if (hb.peak < 0.1 || hb.peak > 0.5) fail(`the low-health heartbeat peaks at ${db(hb.peak)} dB (wanted -20..-6)`);
@@ -122,7 +134,7 @@ try {
   if (!only || only === 'music') {
     const names: { name: string; kind: string; biome: string }[] = await call('musicNames');
     const info: Record<string, { bpm: number }> = await call('musicInfo');
-    const res: { name: string; kind: string; biome: string; s: Stats }[] = [];
+    const res: { name: string; kind: string; biome: string; s: Stats }[] = []; musRes = res;
     for (let i = 0; i < names.length; i++) {
       const r = await call('music', i, !noWav);
       saveWav(`out/audio/music/${r.name}.wav`, r.wav);
@@ -135,7 +147,7 @@ try {
       if (s.onsets === undefined) { console.log(pad(r.name, 22) + lpad(db(s.peak), 7) + lpad(db(s.rms), 7) + `   (${(s.end - s.start).toFixed(1)} s long)`); basic(r.name, s, 0.7, r.name === 'stinger-death'); continue; }
       console.log(pad(r.name, 22) + lpad(db(s.peak), 7) + lpad(db(s.rms), 7) + lpad(db(s.loud!), 7) + lpad(db(s.minWin!), 11) + lpad(Math.round(s.centroid), 9) + lpad(s.onsets.toFixed(2), 9) + lpad(Math.round(s.tempo!), 10) + lpad((s.flat! * 100).toFixed(1), 10) + lpad(s.sway!.toFixed(2), 6) + lpad(s.flux!.toFixed(2), 7) + '   ' + s.bands!.map(b => lpad(b.toFixed(0), 4)).join(' '));
       basic(r.name, s, r.kind.startsWith('calm') || r.kind === 'title' ? 0.6 : 0.7, false);
-      const [lo, hi] = r.kind === 'boss' || r.kind === 'final' ? [-27, -18.5] : r.kind === 'fight' ? [-29, -20.5] : [-30, -22];
+      const [lo, hi] = r.kind === 'boss' || r.kind === 'final' ? [-31, -22.5] : r.kind === 'fight' ? [-33, -24.5] : [-34, -26]; // (with the music slider at its designed 0.8)
       if (20 * Math.log10(s.rms) < lo || 20 * Math.log10(s.rms) > hi) fail(`${r.name}: music level ${db(s.rms)} dB rms is outside ${lo}..${hi}`);
       if (s.bands![0] > -2.2) fail(`${r.name}: more than 60 % of its energy is below 120 Hz (small speakers would play almost nothing)`);
       if (s.minWin! < 0.004) fail(`${r.name}: falls silent (${db(s.minWin!)} dB over two seconds)`);
@@ -182,6 +194,13 @@ try {
       if (!(bo.rms > f.rms * 1.04)) fail(`${b}: the boss layer adds nothing (${db(f.rms)} -> ${db(bo.rms)} dB)`);
       if (!(f.onsets! > c.onsets! * 1.05 || f.flux! > c.flux! * 1.1)) fail(`${b}: the fight layer brings no pulse (onsets ${c.onsets!.toFixed(2)} -> ${f.onsets!.toFixed(2)}, attack strength ${c.flux!.toFixed(1)} -> ${f.flux!.toFixed(1)})`);
     }
+    const sl = await call('stall');
+    console.log(`\nLATE FRAMES  steady ${db(sl.steady.rms)} dB (peak ${db(sl.steady.peak)}); in the last half of a 0.6 s stall ${db(sl.during.rms)} dB; after it ${db(sl.after.rms)} dB (peak ${db(sl.after.peak)}); with frames 10 to 80 ms apart ${db(sl.ragged.rms)} dB (peak ${db(sl.ragged.peak)}), attacks ${sl.steady.flux.toFixed(2)} -> ${sl.ragged.flux.toFixed(2)}`);
+    for (const [name, p] of [['after a stall', sl.after], ['with ragged frames', sl.ragged], ['at the end', sl.end]] as [string, Stats][]) {
+      if (Math.abs(20 * Math.log10(p.rms / sl.steady.rms)) > 2.5) fail(`late frames: the music ${name} is ${db(p.rms)} dB against ${db(sl.steady.rms)} dB when steady`);
+      if (p.peak > sl.steady.peak * 1.5) fail(`late frames: notes piled up ${name} (peak ${db(p.peak)} dB against ${db(sl.steady.peak)} dB)`);
+    }
+    if (Math.abs(sl.ragged.flux / sl.steady.flux - 1) > 0.2) fail('late frames: ragged frames changed the music');
     const tr = await call('transitions', !noWav);
     saveWav('out/audio/music/transitions.wav', tr.wav);
     console.log(`\nTRANSITIONS  moss calm ${db(tr.calm.rms)} dB -> fight ${db(tr.fight.rms)} dB -> forge ${db(tr.forge.rms)} dB (centroid ${Math.round(tr.calm.centroid)} -> ${Math.round(tr.forge.centroid)} Hz) -> paused ${db(tr.paused.rms)} dB, centroid ${Math.round(tr.paused.centroid)} Hz`);
@@ -193,12 +212,37 @@ try {
     if (!(tr.paused.rms < tr.forge.rms * 0.7 && highs(tr.paused) < highs(tr.forge) - 8)) fail('transition: pausing must duck and muffle the music');
   }
 
+  // ------------------------------------------------------------ can each effect be heard over the music?
+  // An effect is heard while, in at least one band of the spectrum, it stands 6 dB clear of what the music puts there.
+  // Each effect is followed in 3 ms steps, at the listener; the music is taken by its average, and in every band the
+  // loudest piece there is (no one piece is that loud everywhere, and the ducking that big sounds apply is left out:
+  // both make this strict). Every effect must be clear of calm music for at least 20 ms (a click's worth); a warning
+  // must be clear of boss music for long enough to be recognised: 150 ms, a boss's sweep call 300 ms, being hurt 80 ms.
+  const MUSIC_CACHE = '.cache/audiocheck-music.json';
+  if (musRes.length) { mkdirSync('.cache', { recursive: true }); writeFileSync(MUSIC_CACHE, JSON.stringify(musRes)); }
+  else if (only === 'sfx' && existsSync(MUSIC_CACHE)) { musRes = JSON.parse(readFileSync(MUSIC_CACHE, 'utf8')); console.log('\n(music levels below are from the last run that measured the music)'); }
+  if (sfxRes.length && musRes.length) {
+    const floor = (kinds: string[]) => [0, 1, 2, 3, 4, 5].map(q => Math.max(...musRes.filter(m => kinds.includes(m.kind) && m.s.onsets !== undefined).map(m => m.s.bandAbs[q])));
+    const calm = floor(['calm', 'calm2', 'calm3', 'title']), boss = floor(['boss', 'final']);
+    const HOP = (128 / 44100) * 1000;
+    const clearMs = (st: Stats, over: number[], by: number) => { let n = 0; for (let i = 0; i < st.bandFrames.length; i += 6) { let ok = false; for (let q = 0; q < 6; q++) if (st.bandFrames[i + q] / 10 - over[q] >= by) ok = true; if (ok) n++; } return n * HOP; };
+    console.log(`\nHEARD OVER THE MUSIC   the loudest music in each band, dB (<120 <300 <800 <2k <5k 5k+): calm ${calm.map(x => x.toFixed(0)).join(' ')}; boss ${boss.map(x => x.toFixed(0)).join(' ')}`);
+    const rows = sfxRes.map(r => ({ r, c: clearMs(r.s, calm, 6), b: clearMs(r.s, boss, 6) })).sort((x, y) => x.c - y.c);
+    console.log(`  shortest time clear of calm music: ` + rows.slice(0, 8).map(x => `${x.r.name} ${x.c.toFixed(0)} ms`).join(', '));
+    const need = (x: { r: { name: string; cls: string; group: string } }) => (x.r.group === 'sweep' ? 300 : x.r.name === 'hurt' ? 80 : 150);
+    const loud = rows.filter(x => x.r.cls === 'tele' || x.r.name === 'hurt').sort((x, y) => x.b / need(x) - y.b / need(y));
+    console.log(`  warnings, time clear of boss music: ` + loud.map(x => `${x.r.name.replace('windup-', 'w-').replace('sweepWarn-', 's-')} ${x.b.toFixed(0)}`).join(', ') + ' ms');
+    for (const x of rows) if (x.c < (x.r.cls === 'quiet' || x.r.cls === 'amb' ? 10 : 20)) fail(`${x.r.name}: clear of calm music for only ${x.c.toFixed(0)} ms: it will not be heard`);
+    for (const x of loud) if (x.b < need(x)) fail(`${x.r.name}: clear of boss music for only ${x.b.toFixed(0)} ms (wanted ${need(x)}): a warning must cut through`);
+  }
+
   // ------------------------------------------------------------ everything at once
   if (!only || only === 'mix') {
     const st = await call('storm', !noWav);
     saveWav('out/audio/storm.wav', st.wav);
     const s: Stats = st.stats;
-    console.log(`\nSTORM  boss music, heartbeat, a held beam and 200 events a second for 20 s, sliders at full: peak ${s.peak.toFixed(3)} (${db(s.peak)} dB), rms ${db(s.rms)} dB, samples at the clamp ${(s.clampFrac * 100).toFixed(3)} %, most voices at once ${st.peakVoices}`);
+    console.log(`\nSTORM  boss music, heartbeat, a held beam and 200 events a second for 20 s, sliders at full: peak ${s.peak.toFixed(3)} (${db(s.peak)} dB), rms ${db(s.rms)} dB, samples at the clamp ${(s.clampFrac * 100).toFixed(3)} %, most voices at once ${st.peakVoices}; the audio thread's share of this: rendered ${(20 / st.seconds).toFixed(1)} times faster than it plays (${(100 * st.seconds / 20).toFixed(0)} % of one core)`);
+    if (st.seconds / 20 > 0.4) fail(`storm: rendering takes ${(100 * st.seconds / 20).toFixed(0)} % of real time on one core: too close to dropping out`);
     if (s.nan) fail('storm: NaN');
     if (s.peak >= 0.98) fail(`storm: clips (peak ${s.peak.toFixed(3)})`);
     if (s.clampFrac > 0.002) fail(`storm: ${(s.clampFrac * 100).toFixed(2)} % of samples sit on the clamp (audible distortion)`);

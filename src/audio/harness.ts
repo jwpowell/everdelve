@@ -88,12 +88,15 @@ export interface Stats {
   peak: number; rms: number; dc: number; tail: number; nan: boolean; clampFrac: number; start: number; end: number; // seconds of first/last sample above -60 dB
   centroid: number; left: number; right: number;
   sig: number[]; // the sound's outline, for telling family members apart (see below)
+  bandAbs: number[]; // power in each of the six bands, dB re full scale: music, its mean; an effect, its loudest 12 ms
+  bandFrames: number[]; // an effect only: the six band levels of every 3 ms step, in tenths of a dB
   // music only
   onsets?: number; tempo?: number; chroma?: number[]; bands?: number[]; minWin?: number; flat?: number; flux?: number; sway?: number; loud?: number;
 }
 
 const BAND_EDGES = [0, 120, 300, 800, 2000, 5000, 22050];
 
+export const SFX_HOP_MS = (128 / SR) * 1000;
 export function analyze(L: Float32Array, R: Float32Array, from: number, music: boolean): Stats {
   const n = L.length, i0 = Math.min(n - 1, Math.floor(from * SR));
   let peak = 0, sum = 0, sq = 0, nan = false, clamp = 0, first = -1, last = -1, sl = 0, sr = 0;
@@ -110,31 +113,34 @@ export function analyze(L: Float32Array, R: Float32Array, from: number, music: b
   }
   const cnt = Math.max(1, n - i0);
   let tl = 0; const tn = Math.min(n, Math.floor(SR * 0.1)); for (let i = n - tn; i < n; i++) tl += mono[i];
-  const st: Stats = { peak, rms: Math.sqrt(sq / cnt), dc: sum / cnt, tail: Math.abs(tl / tn), nan, clampFrac: clamp / n, start: first < 0 ? -1 : first / SR, end: last < 0 ? -1 : last / SR, centroid: 0, left: Math.sqrt(sl / cnt), right: Math.sqrt(sr / cnt), sig: [] };
+  const st: Stats = { peak, rms: Math.sqrt(sq / cnt), dc: sum / cnt, tail: Math.abs(tl / tn), nan, clampFrac: clamp / n, start: first < 0 ? -1 : first / SR, end: last < 0 ? -1 : last / SR, centroid: 0, left: Math.sqrt(sl / cnt), right: Math.sqrt(sr / cnt), sig: [], bandAbs: [], bandFrames: [] };
   // spectrum
-  const N = music ? 4096 : 1024, hop = music ? 1024 : 256, half = N / 2;
+  const N = music ? 4096 : 512, hop = music ? 1024 : 128, half = N / 2;
   const win = new Float64Array(N); for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N);
   const re = new Float64Array(N), im = new Float64Array(N), mag = new Float64Array(half);
   let cNum = 0, cDen = 0, aDen = 0;
   // (A-weighting: how loud a level sounds depends on where in the spectrum it sits)
   const aw = new Float64Array(half);
   for (let b = 1; b < half; b++) { const f2 = ((b * SR) / N) ** 2; const ra = (12194 ** 2 * f2 * f2) / ((f2 + 20.6 ** 2) * Math.sqrt((f2 + 107.7 ** 2) * (f2 + 737.9 ** 2)) * (f2 + 12194 ** 2)); aw[b] = (ra * 1.2589) ** 2; }
-  const chroma = new Float64Array(12), bands = new Float64Array(6), flux: number[] = [], env: number[] = [];
+  const chroma = new Float64Array(12), bands = new Float64Array(6), bandP = new Float64Array(6), flux: number[] = [], env: number[] = [];
   // (attacks are looked for in 24 bands a third of an octave or so wide: bin by bin, a noise bed would look like one long attack)
   const fb = new Float64Array(24), fbPrev = new Float64Array(24), fbOf = new Int8Array(half);
   for (let b = 1; b < half; b++) { const f = (b * SR) / N; fbOf[b] = f < 40 ? -1 : Math.min(23, Math.floor((Math.log2(f / 40) / Math.log2(16000 / 40)) * 24)); }
   let geo = 0, ari = 0, frames = 0;
-  const a0 = music ? i0 : Math.max(0, first);
-  const a1 = music ? n - N : Math.min(n - N, Math.max(a0 + 1, last));
+  const a0 = music ? i0 : Math.max(0, first - N / 2); // (an effect's first window is centred on its first sample)
+  const perFrame: number[] = [];
+  const a1 = music ? n - N : Math.min(n - N, Math.max(a0 + 1, last - N / 2));
   for (let p = a0; p <= a1; p += hop) {
     for (let i = 0; i < N; i++) { re[i] = mono[p + i] * win[i]; im[i] = 0; }
     fft(re, im);
     let fl = 0, e = 0;
     fb.fill(0);
+    const b0 = bandP[0], b1 = bandP[1], b2 = bandP[2], b3 = bandP[3], b4 = bandP[4], b5 = bandP[5];
     for (let b = 1; b < half; b++) {
       const m = Math.hypot(re[b], im[b]); mag[b] = m;
       const f = (b * SR) / N, pw = m * m;
       cNum += f * pw; cDen += pw; e += pw; aDen += pw * aw[b];
+      bandP[f < 120 ? 0 : f < 300 ? 1 : f < 800 ? 2 : f < 2000 ? 3 : f < 5000 ? 4 : 5] += pw;
       if (music) {
         if (fbOf[b] >= 0) fb[fbOf[b]] += pw;
         if (f > 190 && f < 2100) chroma[((Math.round(12 * Math.log2(f / 440)) % 12) + 12 + 9) % 12] += pw;
@@ -147,9 +153,18 @@ export function analyze(L: Float32Array, R: Float32Array, from: number, music: b
       let g = 0, ar = 0; for (let b = 4; b < half; b += 4) { g += Math.log(mag[b] * mag[b] + 1e-12); ar += mag[b] * mag[b] + 1e-12; }
       const cntB = (half - 4) / 4; geo += Math.exp(g / cntB) / (ar / cntB); ari++;
     }
-    frames++; void e;
+    if (!music) perFrame.push(bandP[0] - b0, bandP[1] - b1, bandP[2] - b2, bandP[3] - b3, bandP[4] - b4, bandP[5] - b5);
+    frames++;
   }
   st.centroid = cDen > 0 ? cNum / cDen : 0;
+  const lvl = (p: number) => 10 * Math.log10((2 * p) / (N * N * 0.375) + 1e-12); // (0.375 N: the Hann window's energy)
+  if (music) st.bandAbs = Array.from(bandP, p => lvl(p / Math.max(1, frames)));
+  else for (let q = 0; q < 6; q++) {
+    const v: number[] = []; for (let i = q; i < perFrame.length; i += 6) v.push(perFrame[i]);
+    v.sort((x, y) => x - y);
+    st.bandAbs.push(lvl(v.length ? v[v.length - 1] : 0));
+  }
+  if (!music) st.bandFrames = perFrame.map(p => Math.round(lvl(p) * 10));
   st.loud = cDen > 0 ? st.rms * Math.sqrt(aDen / cDen) : 0;
   // The outline of a sound: what a listener uses to tell two of a family apart. In absolute time (eight
   // 0.1 s slices: rhythm and length) and in the sound's own time (four quarters: its shape whatever its
@@ -173,13 +188,15 @@ export function analyze(L: Float32Array, R: Float32Array, from: number, music: b
     const amx = Math.max(1e-9, ...abs.map(x => x[0]));
     for (const x of abs) sig.push(x[0] / amx);
     for (const x of abs) sig.push(x[0] / amx > 0.05 ? x[1] : 0);
-    const own = Math.max(Math.floor(0.02 * SR), last - first), q = Math.floor(own / 4);
-    const rel = Array.from({ length: 4 }, (_, s) => slice(first + s * q, q));
+    // (its own time runs from where it first comes within 30 dB of its peak to where it last is: a faint tail would move the quarters about)
+    let f30 = first, l30 = last; for (let i = first; i <= last; i++) if (Math.abs(mono[i]) > peak * 0.03) { f30 = i; break; } for (let i = last; i >= first; i--) if (Math.abs(mono[i]) > peak * 0.03) { l30 = i; break; }
+    const own = Math.max(Math.floor(0.02 * SR), l30 - f30), q = Math.floor(own / 4);
+    const rel = Array.from({ length: 4 }, (_, s) => slice(f30 + s * q, q));
     const rmx = Math.max(1e-9, ...rel.map(x => x[0]));
     for (const x of rel) sig.push(x[0] / rmx);
-    for (const x of rel) sig.push(x[1]);
-    for (const x of rel) sig.push(x[2]);
-    const whole = slice(first, Math.min(own, 4096 * 8));
+    for (const x of rel) sig.push(x[0] / rmx > 0.05 ? x[1] : 0); // (a quarter that is all but silent has no colour worth comparing)
+    for (const x of rel) sig.push(x[0] / rmx > 0.05 ? x[2] : 0);
+    const whole = slice(f30, Math.min(own, 4096 * 8));
     sig.push(Math.min(1, Math.log2(own / SR / 0.02) / 6), Math.min(1, whole[3] * 1.5), whole[1], whole[2]);
     st.sig = sig;
   }
@@ -217,7 +234,6 @@ export function analyze(L: Float32Array, R: Float32Array, from: number, music: b
     for (let p = i0; p + win2 <= n; p += SR) { let s = 0; for (let i = p; i < p + win2; i += 4) s += mono[i] * mono[i]; mn = Math.min(mn, Math.sqrt(s / (win2 / 4))); }
     st.minWin = mn === Infinity ? 0 : mn;
   }
-  void frames;
   return st;
 }
 
@@ -235,7 +251,7 @@ function wavBase64(L: Float32Array, R: Float32Array): string {
 async function render(dur: number, fn: (e: AudioEngine) => void): Promise<[Float32Array, Float32Array, AudioEngine]> {
   const ctx = new OfflineAudioContext(2, Math.ceil(dur * SR), SR);
   const e = new AudioEngine();
-  e.attach(ctx); e.setVolumes(1, 1, 1);
+  e.attach(ctx); e.setVolumes(1, 0.8, 0.8); // the designed balance (the mix tests below turn everything up)
   fn(e);
   const buf = await ctx.startRendering();
   return [buf.getChannelData(0), buf.getChannelData(1), e];
@@ -264,6 +280,21 @@ const api = {
     const [L, R] = await render(c.dur, e => { e.at(0); e.setScene(c.scene); e.renderMusicUntil(c.dur); });
     return { name: c.name, stats: analyze(L, R, c.kind === 'stinger' || c.kind === 'low' ? 0 : 3, c.kind !== 'stinger' && c.kind !== 'low'), wav: wav ? wavBase64(L, R) : '' };
   },
+  /** frames that come late: a stall of 0.6 s (longer than the music is written ahead), then three seconds of ragged frames */
+  async stall() {
+    const D = 12;
+    let seed = 4242; const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const [L, R] = await render(D, e => {
+      e.at(0); e.setScene({ mode: 'play', biome: 'moss', fight: 1, lowHealth: false, seed: 5 });
+      let t = 0;
+      while (t < D) {
+        e.at(t); e.tick();
+        t += t >= 4 && t < 4.01 ? 0.6 : t >= 6.5 && t < 9.5 ? 0.01 + rnd() * 0.07 : 1 / 60;
+      }
+    });
+    const part = (a: number, b: number) => analyze(L.subarray(Math.floor(a * SR), Math.floor(b * SR)), R.subarray(Math.floor(a * SR), Math.floor(b * SR)), 0, true);
+    return { steady: part(1.2, 4), during: part(4.3, 4.6), after: part(4.8, 6.5), ragged: part(6.5, 9.5), end: part(9.5, D) };
+  },
   /** scene changes on one timeline: calm, fight, another biome, pause */
   async transitions(wav: boolean) {
     const D = 20;
@@ -278,16 +309,25 @@ const api = {
     const part = (a: number, b: number) => analyze(L.subarray(Math.floor(a * SR), Math.floor(b * SR)), R.subarray(Math.floor(a * SR), Math.floor(b * SR)), 0, true);
     return { calm: part(1.5, 5), fight: part(6, 9), forge: part(11.5, 15), paused: part(16.5, D), wav: wav ? wavBase64(L, R) : '' };
   },
+  /** the same landing in each biome, music slider at zero: the ground and the room must colour it */
+  async landings() {
+    const out: { biome: string; stats: Stats }[] = [];
+    for (const b of BIOME_KEYS) {
+      const [L, R] = await render(1.6, e => { e.setVolumes(1, 0.8, 0); e.at(0); e.setScene({ mode: 'play', biome: b, fight: 0, lowHealth: false, seed: 3 }); e.at(0.4); e.events([ev('land', 5)], LX, LY); });
+      out.push({ biome: b, stats: analyze(L, R, 0, false) });
+    }
+    return out;
+  },
   /** the low-health heartbeat with the music slider at zero */
   async heartbeat() {
-    const [L, R] = await render(4, e => { e.setVolumes(1, 1, 0); e.at(0); e.setScene({ mode: 'play', biome: 'moss', fight: 0, lowHealth: true, seed: 3 }); e.renderMusicUntil(4); });
+    const [L, R] = await render(4, e => { e.setVolumes(1, 0.8, 0); e.at(0); e.setScene({ mode: 'play', biome: 'moss', fight: 0, lowHealth: true, seed: 3 }); e.renderMusicUntil(4); });
     return analyze(L, R, 0.2, true);
   },
   /** more long sounds at once than there are voices: the ceiling must hold, and the least important must be the ones to go */
   async crowd() {
     let most = 0, asked = 0;
     const [L, R, eng] = await render(5, e => {
-      e.at(0); e.setScene({ mode: 'play', biome: 'final', fight: 3, lowHealth: false, seed: 9 });
+      e.setVolumes(1, 1, 1); e.at(0); e.setScene({ mode: 'play', biome: 'final', fight: 3, lowHealth: false, seed: 9 });
       const fire = (t: number, evs: GEvent[]) => { e.at(t); e.events(evs, LX, LY); asked += evs.length; most = Math.max(most, e.voiceCount); };
       // one frame: ten ordinary long sounds (all the start budget allows at once), then fourteen that nothing may refuse
       fire(0.05, [ev('plate', 0), ev('plate', 1), ev('break', 6), ev('ram'), ev('attack', 4, 1), ev('attack', 7, 2), ev('spawn', 1), ev('shoot', 7), ev('surge'), ev('slide'),
@@ -308,19 +348,29 @@ const api = {
     const kinds: GEvent[] = [];
     // collect the events the cases fire by running them against a recorder
     for (const c of all) { const rec = { at() { /* */ }, tick() { /* */ }, ui() { /* */ }, events(evs: GEvent[]) { kinds.push(...evs); } } as unknown as AudioEngine; c.run(rec); }
-    const [L, R, eng] = await render(D, e => {
-      e.at(0); e.setScene({ mode: 'play', biome: 'forge', fight: 2, lowHealth: true, seed: 77 });
-      let carry = 0;
-      for (let f = 0; f < D * 60; f++) {
-        const t = f / 60; e.at(t);
+    // The graph is built as the render goes (the offline context stops at every frame for the engine to be called, on
+    // its own clock, exactly as a live one would be): so the time the render takes is what this load costs the audio thread.
+    const ctx = new OfflineAudioContext(2, D * SR, SR);
+    const eng = new AudioEngine();
+    eng.attach(ctx); eng.setVolumes(1, 1, 1); eng.setScene({ mode: 'play', biome: 'forge', fight: 2, lowHealth: true, seed: 77 });
+    let carry = 0, js = 0;
+    for (let f = 1; f < D * 60; f++) {
+      void ctx.suspend((Math.ceil((f / 60) * SR / 128) * 128) / SR).then(() => {
+        const a = performance.now();
         carry += 200 / 60;
         const evs: GEvent[] = [];
         while (carry >= 1) { carry--; const k = kinds[Math.floor(rnd() * kinds.length)]; evs.push({ ...k, x: LX + (rnd() - 0.5) * 500, y: LY + (rnd() - 0.5) * 260 }); }
         if (f % 3 === 0) evs.push({ k: 'beam', x: LX, y: LY, a: 2 });
-        e.events(evs, LX, LY); e.tick();
-      }
-    });
-    return { stats: analyze(L, R, 1, true), peakVoices: eng.peakVoices, wav: wav ? wavBase64(L, R) : '' };
+        eng.events(evs, LX, LY); eng.tick();
+        js += performance.now() - a;
+        void ctx.resume();
+      });
+    }
+    const w0 = performance.now();
+    const buf = await ctx.startRendering();
+    const seconds = (performance.now() - w0 - js) / 1000;
+    const L = buf.getChannelData(0), R = buf.getChannelData(1);
+    return { stats: analyze(L, R, 1, true), peakVoices: eng.peakVoices, seconds, wav: wav ? wavBase64(L, R) : '' };
   },
   /** the cost of a frame on the main thread, on a live (muted) context, in real time */
   async cost(seconds: number, rate: number) {

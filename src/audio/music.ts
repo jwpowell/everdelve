@@ -339,8 +339,9 @@ const UMBRA: TrackDef = {
     const drips = 1 + Math.floor(R() * 3);
     for (let i = 0; i < drips; i++) tr.n(drip, R() * 15.5, 1, tr.deg(Math.floor(R() * 7), 4), 0.07 + R() * 0.06, 0, R() < 0.5 ? -0.5 : 0.5);
     // skirmish: a muffled pulse and a dry clock
-    for (const s of [0, 4, 8, 12]) tr.n(tom, s, 1, tr.deg(0, 1), 0.3, 1);
-    for (let s = 2; s < 16; s += 2) if (s % 4) tr.n(tick, s, 1, 0, 0.2, 1, 0.5);
+    for (const s of [0, 4, 8, 12]) tr.n(tom, s, 1, tr.deg(0, 1), s % 8 ? 0.3 : 0.38, 1);
+    tr.n(kickSoft, 0, 1, 0, 0.42, 1); tr.n(kickSoft, 8, 1, 0, 0.34, 1);
+    for (let s = 2; s < 16; s += 2) if (s % 4) tr.n(tick, s, 1, 0, 0.26, 1, 0.5);
     // boss: a growl on the flat second, restless toms, a cluster
     tr.n(growl, 0, 16, tr.deg(1, 0), 0.18, 2);
     for (const s of tr.s.toms as number[]) tr.n(tom, s, 1, tr.deg(s % 2 ? 0 : 4, 1), s % 4 === 3 ? 0.28 : 0.19, 2, s % 2 ? 0.5 : -0.5);
@@ -517,12 +518,8 @@ export class Conductor {
 
   constructor(private kit: Kit, private dest: AudioNode, private pulseOut: AudioNode) {
     const c = kit.ctx;
-    // one shared room: decaying noise, darker toward the tail
-    const len = Math.floor(c.sampleRate * 2.4), ir = c.createBuffer(2, len, c.sampleRate);
-    for (let ch = 0; ch < 2; ch++) {
-      const d = ir.getChannelData(ch); let lp = 0;
-      for (let i = 0; i < len; i++) { const k = i / len; lp += ((kit.rand() * 2 - 1) - lp) * (0.75 - 0.55 * k); d[i] = lp * Math.pow(1 - k, 2.6) * (i < 400 ? i / 400 : 1); }
-    }
+    // one shared room
+    const ir = kit.room(2.4, 2.6);
     const conv = c.createConvolver(); conv.normalize = true; conv.buffer = ir;
     const wet = c.createGain(); wet.gain.value = 0.55;
     this.revIn = c.createGain(); this.revIn.connect(conv); conv.connect(wet); wet.connect(dest);

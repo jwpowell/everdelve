@@ -39,6 +39,10 @@ export class Kit {
   private rs: number;
   /** when set, every source started is noted here, so its owner can stop it early */
   sink: AudioScheduledSourceNode[] | null = null;
+  /** how far a struck sound falls over its length before it is closed off (0.002: a note dying away; 0.02: an effect that keeps its body) */
+  floor = 0.002;
+  /** where a swell starts, as a share of its peak */
+  swell = 0.03;
 
   constructor(public ctx: Ctx, seed = 0x2f6e2b1) {
     this.rs = seed >>> 0 || 1;
@@ -59,6 +63,16 @@ export class Kit {
     for (let i = 0; i < fade; i++) { const k = i / fade; w[n - fade + i] = w[n - fade + i] * (1 - k) + w[i] * k; p[n - fade + i] = p[n - fade + i] * (1 - k) + p[i] * k; }
   }
 
+  /** the sound of a room: decaying noise, darker toward the tail, for a ConvolverNode */
+  room(seconds: number, steep: number): AudioBuffer {
+    const c = this.ctx, len = Math.floor(c.sampleRate * seconds), ir = c.createBuffer(2, len, c.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = ir.getChannelData(ch); let lp = 0;
+      for (let i = 0; i < len; i++) { const k = i / len; lp += ((this.rand() * 2 - 1) - lp) * (0.75 - 0.55 * k); d[i] = lp * Math.pow(1 - k, steep) * (i < 400 ? i / 400 : 1); }
+    }
+    return ir;
+  }
+
   reseed(n: number): void { this.rs = (n >>> 0) || 1; }
   /** deterministic 0..1 (sound variation must not disturb anything else, and offline renders must repeat) */
   rand(): number {
@@ -71,7 +85,7 @@ export class Kit {
   private shape(g: AudioParam, t: number, o: Shape): void {
     const peak = Math.max(MINV, o.g), a = Math.max(0.001, o.a ?? 0.003), dur = Math.max(a + 0.004, o.dur);
     if (o.env === 1) {
-      g.setValueAtTime(peak * 0.03, t);
+      g.setValueAtTime(0, t); g.linearRampToValueAtTime(peak * this.swell, t + Math.min(0.008, dur * 0.1));
       g.exponentialRampToValueAtTime(peak, t + dur * 0.86);
       g.linearRampToValueAtTime(0, t + dur);
     } else if (o.env === 2) {
@@ -85,8 +99,8 @@ export class Kit {
       g.setValueAtTime(0, t);
       g.linearRampToValueAtTime(peak, t + a);
       if (hold > 0) g.setValueAtTime(peak, t + a + hold);
-      g.exponentialRampToValueAtTime(peak * 0.002, t + dur);
-      g.linearRampToValueAtTime(0, t + dur + 0.004);
+      g.exponentialRampToValueAtTime(peak * this.floor, t + dur);
+      g.linearRampToValueAtTime(0, t + dur + 0.006);
     }
   }
 
