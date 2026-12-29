@@ -237,11 +237,12 @@ function checkAndRoute(plan: Plan, rooms: RoomDef[], gates: GateInst[]): { route
     route.push({ kind, room: target, ability, gate, label, path, secs: Math.round(dist[best] / 60) });
     at = rooms[target].doors.map((_, i) => node(target, i));
   };
+  const gateLabel = (room: number) => rooms[room].gate!.req.map(a => ABILITIES[a].name).join(' and ') + ' gate';
   route.push({ kind: 'start', room: plan.startRoom, ability: -1, gate: -1, label: 'Start', path: [plan.startRoom], secs: 0 });
   for (let k = 1; k <= 5; k++) {
     const A = plan.abilities[k - 1];
     // the next ability must not be reachable yet by any later-zone route
-    if (k >= 2) pathTo(thresholdOf[k], 'gate', plan.abilities[k - 2], rooms[thresholdOf[k]].gate!.id, `${ABILITIES[plan.abilities[k - 2]].name} gate`);
+    if (k >= 2) pathTo(thresholdOf[k], 'gate', plan.abilities[k - 2], rooms[thresholdOf[k]].gate!.id, gateLabel(thresholdOf[k]));
     {
       // out-of-order check: with what we hold, no later shrine is reachable
       const { dist } = G.dijkstra(at, canFwd, open);
@@ -271,16 +272,18 @@ function checkAndRoute(plan: Plan, rooms: RoomDef[], gates: GateInst[]): { route
     backtrack.push(Math.round(bt / 60));
     if (bt > 60 * 60) throw new GenFail(`backtrack too long after loop ${k}: ${Math.round(bt / 60)} s (${plan.style})`);
   }
-  pathTo(thresholdOf[6], 'gate', plan.abilities[4], rooms[thresholdOf[6]].gate!.id, `${ABILITIES[plan.abilities[4]].name} gate`);
+  pathTo(thresholdOf[6], 'gate', plan.abilities[4], rooms[thresholdOf[6]].gate!.id, gateLabel(thresholdOf[6]));
   pathTo(plan.finalRoom, 'final', -1, -1, 'The Heart');
   return { route, backtrack, routeSecs: Math.round(total / 60) };
 }
 
 /**
  * Each lobe teaches in order: introduction, then at least one test, then its sigil, and there is no way round,
- * whatever order the player goes in. The layout builds it so (the ring has one way in past the shrine, and
- * `buildShortcuts` opens no other); this looks at the finished graph in case a later change to the layout
- * lets one in, and throws the world away if so.
+ * whatever order the player goes in. Lobes 2 to 5 also combine: a test that needs the lobe's ability and an earlier
+ * one stands before the sigil, or at the way out, before the next lobe's shrine (after lobe 5, before the last boss).
+ * The layout builds it so (the ring has one way in past the shrine, `buildShortcuts` opens no other, and
+ * `planExit` combines where the ring did not); this looks at the finished graph in case a later change to the
+ * layout lets one in, and throws the world away if so.
  * (Every winning run needs all five sigils, so every winning run is taught all five abilities.)
  */
 function checkLessons(plan: Plan, rooms: RoomDef[], gates: GateInst[]): void {
@@ -306,6 +309,10 @@ function checkLessons(plan: Plan, rooms: RoomDef[], gates: GateInst[]): void {
     if (!intro || !sigil || !tests.length) throw new GenFail(`lobe ${k} lacks a lesson`);
     if (around(new Set([intro.id]), rooms[intro.room], 1)) throw new GenFail(`lobe ${k}: a way round the introduction`);
     if (around(new Set(tests.map(g => g.id)), sigil, 0)) throw new GenFail(`lobe ${k}: a way round the tests`);
+    if (k < 2) continue;
+    const inside = tests.filter(g => g.purpose === 'combo'), exit = gates.filter(g => g.zone === k + 1 && g.purpose === 'threshold' && g.req.length > 1);
+    const held = (gs: GateInst[], target: RoomDef) => gs.length > 0 && !around(new Set(gs.map(g => g.id)), target, 0);
+    if (!held(inside, sigil) && !held(exit, k < 5 ? shrines.find(r => r.zone === k + 1)! : rooms[plan.finalRoom])) throw new GenFail(`lobe ${k}: no combined test`);
   }
 }
 

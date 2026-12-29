@@ -25,6 +25,8 @@ const shots: [string, string, number?][] = [
   ['map-early', `g.debug.start('${SEED}'); g.debug.reveal(9); g.debug.goto('map')`],
   ['map-mid', `g.debug.start('${SEED}'); g.debug.reveal(34); g.debug.grant(2); for (const gt of g.run.world.gates.slice(0, 5)) g.run.gatePassed[gt.id] = 1; g.debug.goto('map')`],
   ['map-full', `g.debug.start('${SEED}'); g.debug.reveal(); g.debug.grant(3); g.debug.goto('map'); g.top().update({ ok: true })`],
+  // a way out that asks for two abilities, met with only the earlier one in hand: its two marks, one green, one red
+  ['map-two', `g.debug.start('${SEED}'); const w = g.run.world, gt = w.gates.find(q => q.purpose === 'threshold' && q.req.length > 1); g.debug.grant(w.abilities.indexOf(gt.req[0])); for (const r of w.rooms) if (r.zone < gt.zone || r.id === gt.room) { g.run.visited[r.id] = 1; if (r.gate) { g.run.gateSeen[r.gate.id] = 1; if (r.id !== gt.room && r.role !== 'cache') g.run.gatePassed[r.gate.id] = 1; } } g.debug.tp(w.rooms[gt.room].doors.find(d => d.area === 0).to); g.debug.goto('map'); const m = g.top(), rm = w.rooms[gt.room]; m.zoom = 2; m.cx = rm.cx + rm.cw / 2; m.cy = rm.cy + rm.ch / 2`],
   ['route', `g.debug.start('${SEED}'); g.debug.reveal(20); g.debug.grant(1); g.debug.goto('route')`],
   ['notes', `g.debug.start('${SEED}'); g.openNote(); g.closeNote(true, 'The pit in this room reads as passable before I have Drift. I jumped in twice.'); g.openNote(); g.closeNote(true, 'Warden felt too easy with Fanfare and Splinter.'); g.debug.goto('notes')`],
   ['confirm', `g.debug.start('${SEED}'); g.debug.goto('pause'); g.top().menu.select(8); g.top().menu.update({ ok: true })`],

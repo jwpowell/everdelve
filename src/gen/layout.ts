@@ -101,6 +101,7 @@ export class Layout {
   entries: PRoom[] = [];
   bossZones: Set<number>;
   finalRoom = -1;
+  combined: boolean[] = []; // by lobe: its ring holds a combined test
   shape: string; spread: string; halls: number; links: number;
 
   constructor(public rng: RNG, public ab: number[], public zoneBiome: number[]) {
@@ -199,13 +200,14 @@ export class Layout {
       // chained: one obstacle for each ability, back to back with no room to rest between
       const single = (ab: number): GateSpec[] => {
         const out: GateSpec[] = [];
-        for (const o of GATE_OPTIONS[ab]) { const sp = pickGate(o, gcls, held, [ab], this.rng, 99, true); if (sp) out.push(sp); }
+        for (const o of GATE_OPTIONS[ab]) { const sp = pickGate(o, gcls, held, [ab], this.rng, 99, true); if (sp) out.push({ ...sp, ab }); }
         return out;
       };
       const as = single(req[0]), bs = single(req[1]);
       for (let tries = 0; tries < 6 && as.length && bs.length; tries++) {
         const a = this.rng.pick(as), b = this.rng.pick(bs);
-        const spec: GateSpec = this.rng.chance(0.5) ? { ...a, then: b } : { ...b, then: a };
+        // (a lobe's way out shows its own ability's obstacle first: that is the one it has been teasing)
+        const spec: GateSpec = purpose === 'threshold' || this.rng.chance(0.5) ? { ...a, then: b } : { ...b, then: a };
         const st = buildStamp(spec);
         const cw = Math.ceil((st.w + 14) / CELL_W), ch = Math.ceil((st.h + 2) / CELL_H);
         if (cw > maxW || ch > maxH) continue;
@@ -217,6 +219,19 @@ export class Layout {
     const u = this.usedFam.get(primary) ?? [];
     u.push(c.key); this.usedFam.set(primary, u);
     return c;
+  }
+
+  /**
+   * The obstacle at the way out of lobe k (into the next lobe, or the final zone). It asks for the lobe's
+   * ability; if the lobe itself holds no combined test, for an earlier ability as well, so that lobes 2 to 5 all
+   * end in one. Nothing leads round it: the next lobe is entered here first or not at all.
+   * Null if none fits; the caller lays the next zone out some other way.
+   */
+  planExit(k: number, held: number, maxW: number, maxH: number, room: { cls: string; wind: number }, dirX: number): { g: PlanG; req: number[] } | null {
+    const A = this.ab[k - 1];
+    const reqs = k >= 2 && !this.combined[k] ? this.rng.shuffle(this.ab.slice(0, k - 1)).map(j => [A, j]) : [[A]];
+    for (const req of reqs) { const g = this.planGate(req, held, 'threshold', maxW, maxH, room, dirX); if (g) return { g, req }; }
+    return null;
   }
 
   mkGate(g: PlanG, req: number[], held: number, purpose: string, dirX: number): PGate {
@@ -304,8 +319,9 @@ export class Layout {
     const zenv = { cls: BIOMES[this.zoneBiome[k]].cls, wind: 0 };
     if (k >= 2) {
       const twind = zenv.cls === 'W' ? (rng.chance(0.5) ? WIND : -WIND) : 0;
-      const g = this.planGate([this.ab[k - 2]], heldPre, 'threshold', 2, 2, { cls: zenv.cls, wind: twind }, eDir);
-      if (!g) throw new GenFail('threshold gate');
+      const exit = this.planExit(k - 1, heldPre, 2, 2, { cls: zenv.cls, wind: twind }, eDir);
+      if (!exit) throw new GenFail('threshold gate');
+      const g = exit.g;
       const tw = g.cw, th = g.ch;
       let tx: number, ty: number;
       if (s === SIDE.R) { tx = n.x; ty = n.y - rng.int(0, th - 1); }
@@ -314,7 +330,7 @@ export class Layout {
       if (!this.isFree(tx, ty, tw, th)) return false;
       T = this.add(tx, ty, tw, th, k, 'threshold', heldPre);
       T.wind = twind;
-      T.gate = this.mkGate(g, [this.ab[k - 2]], heldPre, 'threshold', eDir);
+      T.gate = this.mkGate(g, exit.req, heldPre, 'threshold', eDir);
       this.link(P, T, 0, true, -1, this.endFor(T, true));
       ex = eDir > 0 ? tx + tw : tx - 1; ey = ty + rng.int(0, th - 1);
     } else { ex = n.x; ey = n.y; }
@@ -454,6 +470,7 @@ export class Layout {
     this.link(prev, E, 1, true, this.endFor(prev, false), -1);
     this.pre[k] = zoneRooms.filter(r => r.pre && r.role !== 'threshold');
     this.entries[k] = E;
+    this.combined[k] = zoneRooms.some(r => r.gate?.purpose === 'combo');
     return true;
   }
 
@@ -486,14 +503,15 @@ export class Layout {
     const seq = [this.ab[4], ...rng.shuffle(this.ab.slice(0, 4)).slice(0, 3)];
     for (let i = 0; i < seq.length; i++) {
       const env = mkEnv();
-      const g = this.planGate([seq[i]], all, i === 0 ? 'threshold' : 'final', 3, 2, env, dirX);
+      const exit = i === 0 ? this.planExit(5, all, 3, 2, env, dirX) : null;
+      const g = i === 0 ? exit?.g : this.planGate([seq[i]], all, 'final', 3, 2, env, dirX);
       if (!g) throw new GenFail('final gate');
       const cx = dirX > 0 ? x : x - g.cw + 1;
       const cy = y - (g.ch > 1 ? rng.int(0, g.ch - 1) : 0);
       if (!this.isFree(cx, cy, g.cw, g.ch)) return false;
       const r = this.add(cx, cy, g.cw, g.ch, 6, i === 0 ? 'threshold' : 'gauntlet', all);
       r.wind = env.wind;
-      r.gate = this.mkGate(g, [seq[i]], all, i === 0 ? 'threshold' : 'final', dirX);
+      r.gate = this.mkGate(g, exit ? exit.req : [seq[i]], all, i === 0 ? 'threshold' : 'final', dirX);
       this.link(prev, r);
       prev = r; x = dirX > 0 ? cx + g.cw : cx - 1;
     }

@@ -61,9 +61,9 @@ export function travelAny(r: RoomDef, env: Env, from: number, to: number, mask: 
  * covers the whole box plus an approach box outside the near mouth (8 tiles out, from 7 tiles above the
  * mouth's floor to 2 below it) and nothing else. (The rest of the room only multiplies the states to search:
  * with Claws every wall of it is climbable. Beyond the far mouth there is nothing to look at: arriving there
- * is the goal.)
+ * is the goal.) `see` is shown every state the flood comes to.
  */
-export function blocked(r: RoomDef, env: Env, g: GateInst, nearCell: number, farCell: number, mask: number, maxStates = 20000000, wantPath = false): SearchResult {
+export function blocked(r: RoomDef, env: Env, g: GateInst, nearCell: number, farCell: number, mask: number, maxStates = 20000000, wantPath = false, see?: (p: Player) => void): SearchResult {
   const st = g.stamp;
   const sx0 = g.ox * 16, sx1 = (g.ox + st.w) * 16;
   const nearLeft = !g.mirrored;
@@ -73,7 +73,7 @@ export function blocked(r: RoomDef, env: Env, g: GateInst, nearCell: number, far
     y0: Math.max(-12, Math.min((g.oy - 2) * 16, floorY - 7 * 16)), y1: Math.min(r.h * 16 + 12, (g.oy + st.h + 2) * 16),
   };
   const ay0 = floorY - 7 * 16, ay1 = floorY + 2 * 16;
-  const avoid = (p: Player) => (p.x < sx0 || p.x >= sx1) && (p.y < ay0 || p.y > ay1);
+  const avoid = (p: Player) => { if ((p.x < sx0 || p.x >= sx1) && (p.y < ay0 || p.y > ay1)) return true; see?.(p); return false; };
   return search(env, [standIn(r, env, nearCell, mask)], { goal: cellRect(r, farCell), needGround: true, flyOk: true, guided: false, bounds, avoid, maxStates, wantPath });
 }
 /** Cells just inside each mouth of an obstacle (near, far). */

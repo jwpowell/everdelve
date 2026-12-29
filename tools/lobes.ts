@@ -8,7 +8,7 @@ import { generateWorld } from '../src/gen/worldgen';
 import { WorldDef, RoomDef } from '../src/gen/types';
 import { ABILITIES, T } from '../src/core/consts';
 import { seedFor, STARTER_POOL } from '../src/core/pool';
-import { lobeHold } from './lobegraph';
+import { lobeHold, strands } from './lobegraph';
 import { runPool, serve, isMainThread } from './pool';
 
 interface LobeRes {
@@ -18,9 +18,11 @@ interface LobeRes {
   introHeld: boolean; // the rooms past the introduction cannot be entered without crossing it, in any order of play
   testsHeld: number; // tests that cannot be got round on the way to the lobe's boss or ambush, in any order of play
   hazard: string; // what can hurt in the introduction ('' = nothing)
+  combined: string; // the combined test that cannot be got round: in the 'lobe', at its 'exit', or '' for none
+  chained: boolean; // it is two obstacles in one box, not one too big for either ability
   teaser: number; teaserRoute: number; // obstacles for this ability beside / on the route before it is owned
 }
-interface Res { seed: string; attempt: number; lobes: LobeRes[]; cuts: Record<string, number>; maxBack: number; loops: boolean; retrod: number; /* rooms walked a second time on the legs to a shrine, a sigil or the last boss */ }
+interface Res { seed: string; attempt: number; lobes: LobeRes[]; cuts: Record<string, number>; maxBack: number; loops: boolean; stuck: string[]; retrod: number; /* rooms walked a second time on the legs to a shrine, a sigil or the last boss */ }
 
 function measure(seed: string): Res {
   const w = generateWorld(seed);
@@ -52,6 +54,7 @@ function measure(seed: string): Res {
     }
     lobes.push({
       introFirst: met.length > 0 && met[0].purpose === 'intro', onRoute: after.length, combosOnRoute: after.filter(g => g.purpose === 'combo').length,
+      combined: hold.combined, chained: hold.combinedGates.length > 0 && hold.combinedGates.every(g => !!g.spec.then),
       built: hold.tests, introHeld: hold.introHeld, testsHeld: hold.testsHeld,
       hazard: haz.length ? `${intro.spec.fam}${intro.spec.variant ? '/' + intro.spec.variant : ''} (${haz.join('+')}) for ${ABILITIES[A].key}` : '', teaser, teaserRoute,
     });
@@ -68,7 +71,7 @@ function measure(seed: string): Res {
     const k = o.zone === 0 ? `lobe ${place(r)} -> hub` : `${r.zone === o.zone ? 'same lobe' : r.zone === o.zone + 1 ? 'next lobe' : 'later lobe'} ${place(r)} -> ${place(o)}`;
     cuts[k] = (cuts[k] ?? 0) + 1;
   }
-  return { seed, attempt: w.attempt, lobes, cuts, maxBack: Math.max(...w.backtrack), loops, retrod };
+  return { seed, attempt: w.attempt, lobes, cuts, maxBack: Math.max(...w.backtrack), loops, retrod, stuck: strands(w) };
 }
 
 function show(seed: string): void {
@@ -80,7 +83,7 @@ function show(seed: string): void {
   const m = measure(seed);
   for (let k = 1; k <= 5; k++) {
     const l = m.lobes[k - 1];
-    console.log(` lobe ${k} ${ABILITIES[w.abilities[k - 1]].key}: ${l.onRoute} of ${l.built} tests on the route, ${l.testsHeld} that cannot be got round`);
+    console.log(` lobe ${k} ${ABILITIES[w.abilities[k - 1]].key}: ${l.onRoute} of ${l.built} tests on the route, ${l.testsHeld} that cannot be got round${k > 1 ? `; combined test: ${l.combined === 'exit' ? 'at the way out' : l.combined === 'lobe' ? 'in the lobe' : 'NONE'}` : ''}`);
     for (const r of w.rooms) if (r.zone === k) console.log(`   ${tag(r.id)} ${r.gate ? `${r.gate.purpose} ${r.gate.spec.fam}[${r.gate.req.map(a => ABILITIES[a].key).join('+')}]` : ''} -> ${r.doors.map(d => d.to + (d.area ? ' far' : '') + (d.kind === 1 ? (d.plateHere ? ' (opens)' : ' (shut)') : '')).join(', ')}; ${order.has(r.id) ? 'route #' + order.get(r.id) : 'not on the route'}`);
     for (const s of w.route) if (s.path.some(id => w.rooms[id].zone === k)) console.log(`   > ${s.label} ${s.secs} s: ${s.path.map(tag).join(' ')}`);
   }
@@ -113,7 +116,10 @@ async function main(): Promise<void> {
   must('the lobe\'s sigil cannot be reached without crossing a test, in any order', l => l.testsHeld > 0);
   must('... and every test of the lobe is of that kind', l => l.testsHeld === l.built);
   console.log(' combine (lobe 1 has nothing earlier to combine with)');
-  rate('the route crosses a combined test', l => l.combosOnRoute > 0, 2);
+  must('a combined test in the lobe or at its way out that cannot be got round, in any order', l => l.combined !== '', 2);
+  rate('... of which inside the lobe', l => l.combined === 'lobe', 2);
+  rate('... of which at the way out', l => l.combined === 'exit', 2);
+  rate('... two obstacles in one box (the others: one obstacle too big for either ability alone)', l => l.chained, 2);
   console.log(' teaser: an obstacle for the ability before it is owned');
   rate('on the route or one door from it', l => l.teaser > 0);
   rate('in a room of the route itself', l => l.teaserRoute > 0);
@@ -124,6 +130,8 @@ async function main(): Promise<void> {
   console.log(`  must  walk from the end of a lobe to the next threshold at most 60 s: ${pct(N - over, N)}, longest ${Math.max(...res.map(r => r.maxBack))} s`);
   const fresh = res.filter(r => r.retrod === 0).length; if (fresh < N) bad++;
   console.log(`  must  every other leg of the route goes through new rooms only: ${pct(fresh, N)}${fresh < N ? '   not in ' + res.filter(r => r.retrod).slice(0, 5).map(r => r.seed).join(' ') : ''}`);
+  const free = res.filter(r => !r.stuck.length); if (free.length < N) bad++;
+  console.log(` never stuck\n  must  the start can be reached from everywhere with no ability, and everything from the start in order: ${pct(free.length, N)}${free.length < N ? '   not in ' + res.filter(r => r.stuck.length).slice(0, 5).map(r => r.seed + ' (' + r.stuck[0] + ')').join(' ') : ''}`);
   const cuts = new Map<string, number>();
   for (const r of res) for (const [k, n] of Object.entries(r.cuts)) cuts.set(k, (cuts.get(k) ?? 0) + n);
   const total = [...cuts.values()].reduce((a, b) => a + b, 0);
