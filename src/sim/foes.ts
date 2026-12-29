@@ -66,15 +66,17 @@ function wpick(rng: RNG, w: number[]): number {
   return w.length - 1;
 }
 
-export function makeFoe(rng: RNG, id: number, biome: number, tier: number, avoid: Set<number>, plain: boolean): FoeType {
+export function makeFoe(rng: RNG, id: number, biome: number, tier: number, avoid: Set<number>, plain: boolean, parts = 15): FoeType {
   let move = 0, atk = 0;
   for (let tries = 0; tries < 40; tries++) {
     move = wpick(rng, BIOME_MOVE[biome]);
     const opts = ATK_FOR[move];
     atk = opts[wpick(rng, opts.map(a => BIOME_ATK[biome][a]))];
     if (plain && (atk === ATK.BEAM || atk === ATK.RING || atk === ATK.FAN)) continue;
+    if ((move === MOVE.CEIL && !(parts & 1)) || (atk === ATK.BEAM && !(parts & 2))) continue; // parts not in this world's pool
     if (!avoid.has(move * 16 + atk)) break;
   }
+  if ((move === MOVE.CEIL && !(parts & 1)) || (atk === ATK.BEAM && !(parts & 2))) { move = MOVE.CRAWL; atk = ATK.CANNON; }
   avoid.add(move * 16 + atk);
   let trig: number = TRIG.SIGHT;
   if (atk !== ATK.NONE) {
@@ -87,7 +89,9 @@ export function makeFoe(rng: RNG, id: number, biome: number, tier: number, avoid
   if (!plain && tier >= 1 && rng.chance(0.3 + 0.07 * tier)) {
     const w = [0, 3, atk !== ATK.NONE && atk !== ATK.LUNGE ? 3 : 0, 2, 2];
     if (move === MOVE.DART) w[1] = 0;
-    def = wpick(rng, w);
+    if (!(parts & 4)) w[DEF.WARD] = 0;
+    if (!(parts & 8)) w[DEF.SPLIT] = 0;
+    def = w.some(x => x > 0) ? wpick(rng, w) : DEF.NONE;
   }
   if (def === DEF.SHELL && trig === TRIG.HURT) trig = TRIG.SIGHT; // a shell only opens to attack, so it must attack unprovoked
   const body = move === MOVE.ANCHOR ? rng.pick([BODY.BLOCK, BODY.SPIRE, BODY.SLAB]) : move === MOVE.FLOAT ? rng.pick([BODY.ORB, BODY.SLAB, BODY.BLOCK]) : move === MOVE.DART ? rng.pick([BODY.WEDGE, BODY.ORB])

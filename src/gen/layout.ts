@@ -30,9 +30,9 @@ const FOOTPRINTS: [number, number, number][] = [
   [3, 3, 4], [4, 3, 6], [3, 4, 4], [4, 4, 4], [5, 3, 6], [3, 5, 3], [4, 2, 3], [5, 2, 4], [6, 2, 3], [6, 3, 4], [5, 4, 3], [2, 4, 1], [2, 5, 1], [7, 3, 2], [7, 2, 2],
 ];
 
-export function drawAbilities(rng: RNG): number[] {
+export function drawAbilities(rng: RNG, mask = (1 << N_AB) - 1): number[] {
   for (;;) {
-    const all = rng.shuffle([...Array(N_AB).keys()]);
+    const all = rng.shuffle([...Array(N_AB).keys()].filter(a => mask & (1 << a)));
     const pick = all.slice(0, 5);
     const walls = pick.filter(a => ABILITIES[a].family === 'wall').length;
     const act = pick.filter(a => ABILITIES[a].active).length;
@@ -539,8 +539,8 @@ export class Layout {
   }
 }
 
-export function planWorld(rng: RNG): Plan {
-  const abilities = drawAbilities(rng.fork('abilities'));
+export function planWorld(rng: RNG, abMask = (1 << N_AB) - 1): Plan {
+  const abilities = drawAbilities(rng.fork('abilities'), abMask);
   const { biomes, zoneBiome } = drawBiomes(rng.fork('biomes'));
   const L = new Layout(rng.fork('layout'), abilities, zoneBiome);
   L.buildHub();

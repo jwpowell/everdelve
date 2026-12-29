@@ -6,6 +6,7 @@ import { RoomDef, SpawnDef, SIDE } from './types';
 import { BIOMES } from './biomes';
 import { FoeType, BossDef, makeFoe, makeBoss, MOVE, ATK, SWEEP } from '../sim/foes';
 import { WEAPONS, MODS } from '../sim/arms';
+import { Pool, FULL_POOL } from '../core/pool';
 
 export interface Populated { bestiary: FoeType[]; bosses: BossDef[]; zoneFoes: number[][]; startWeapon: number; coresNeeded: number; nPickups: number; }
 
@@ -73,7 +74,7 @@ function place(r: RoomDef, ft: FoeType, x: number, rng: RNG, floorOnly = false):
   }
 }
 
-export function populate(rooms: RoomDef[], abilities: number[], zoneBiome: number[], finalRoom: number, nPickups0: number, rng: RNG): Populated {
+export function populate(rooms: RoomDef[], abilities: number[], zoneBiome: number[], finalRoom: number, nPickups0: number, rng: RNG, pool: Pool = FULL_POOL): Populated {
   // ---- who lives where ----
   const bestiary: FoeType[] = [];
   const zoneFoes: number[][] = [];
@@ -83,7 +84,7 @@ export function populate(rooms: RoomDef[], abilities: number[], zoneBiome: numbe
     const ids: number[] = [];
     const local = new Set<number>(used);
     for (let i = 0; i < n; i++) {
-      const f = makeFoe(rng.fork(`foe${z}.${i}`), bestiary.length, zoneBiome[z], z, local, z === 0 || (z === 1 && i === 0));
+      const f = makeFoe(rng.fork(`foe${z}.${i}`), bestiary.length, zoneBiome[z], z, local, z === 0 || (z === 1 && i === 0), pool.parts);
       // one mover of each kind per zone keeps a zone's enemies distinct from each other
       if (ids.some(j => bestiary[j].move === f.move && bestiary[j].atk === f.atk)) { i--; continue; }
       used.add(f.move * 16 + f.atk);
@@ -103,11 +104,12 @@ export function populate(rooms: RoomDef[], abilities: number[], zoneBiome: numbe
   };
 
   let gid = nPickups0;
-  const startWeapon = rng.fork('w0').int(0, WEAPONS.length - 1);
+  const weaponsIn = WEAPONS.map((_, i) => i).filter(i => pool.wp & (1 << i));
+  const startWeapon = weaponsIn[rng.fork('w0').int(0, weaponsIn.length - 1)];
   // loot order: every run sees a different handful of weapons and modifiers
   const lr = rng.fork('loot');
-  const weaponPool = lr.shuffle(WEAPONS.map((_, i) => i).filter(i => i !== startWeapon));
-  const modPool = lr.shuffle(MODS.map((_, i) => i));
+  const weaponPool = lr.shuffle(weaponsIn.filter(i => i !== startWeapon));
+  const modPool = lr.shuffle(MODS.map((_, i) => i).filter(i => pool.md & (1 << i)));
   let wi = 0, mi = 0;
   const nextWeapon = () => weaponPool[wi++ % weaponPool.length];
   const nextMod = () => modPool[mi++ % modPool.length];

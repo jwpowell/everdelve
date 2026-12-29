@@ -1,6 +1,7 @@
 // World generation entry point: seed -> a complete, checked world.
 // Deterministic: the same seed always yields the same world. Attempts that fail a
 // guarantee are discarded and the next attempt (a fixed function of the seed) is tried.
+import { parseSeed } from '../core/pool';
 import { RNG, hashStr, mix, normalizeSeed } from '../core/rng';
 import { populate } from './populate';
 import { T, ABILITIES } from '../core/consts';
@@ -275,20 +276,20 @@ function checkAndRoute(plan: Plan, rooms: RoomDef[], gates: GateInst[]): { route
 }
 
 export function generateWorld(seedInput: string): WorldDef {
-  const seed = normalizeSeed(seedInput);
+  const { seed, pool } = parseSeed(seedInput);
   const seedN = hashStr(seed);
   const t0 = Date.now();
   let lastErr = '';
   for (let attempt = 0; attempt < 400; attempt++) {
     const rng = new RNG(mix(seedN, attempt));
     try {
-      const plan = planWorld(rng.fork('plan'));
+      const plan = planWorld(rng.fork('plan'), pool.ab);
       const { rooms, gates, nPickups } = assemble(plan, rng.fork('rooms'));
       const { route, backtrack, routeSecs } = checkAndRoute(plan, rooms, gates);
       const start = rooms[plan.startRoom];
-      const pop = populate(rooms, plan.abilities, plan.zoneBiome, plan.finalRoom, nPickups, rng.fork('populate'));
+      const pop = populate(rooms, plan.abilities, plan.zoneBiome, plan.finalRoom, nPickups, rng.fork('populate'), pool);
       return {
-        seed, seedN, abilities: plan.abilities, biomes: plan.biomes, rooms, gates,
+        seed, seedN, pool, abilities: plan.abilities, biomes: plan.biomes, rooms, gates,
         startRoom: plan.startRoom, startX: start.spot.x, startY: start.spot.y - 10,
         route, zoneBiome: plan.zoneBiome, nShutters: plan.nShutters, nPickups: pop.nPickups, finalRoom: plan.finalRoom,
         style: plan.style, genMs: Date.now() - t0, attempt, backtrack, routeSecs,

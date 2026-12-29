@@ -1,5 +1,6 @@
 import type { GateSpec, Stamp } from './gates';
 import type { FoeType, BossDef } from '../sim/foes';
+import type { Pool } from '../core/pool';
 
 export const SIDE = { L: 0, R: 1, U: 2, D: 3 } as const;
 export const OPP = [1, 0, 3, 2];
@@ -81,6 +82,7 @@ export interface RoomDef {
 export interface RouteStep { kind: string; room: number; ability: number; gate: number; label: string; path: number[]; /* rooms walked to get here */ secs: number; }
 
 export interface WorldDef {
+  pool: Pool; // what this world was drawn from (spelled out in the seed)
   seed: string; seedN: number;
   abilities: number[]; // in the order they are found
   biomes: number[]; // biomes used this run
