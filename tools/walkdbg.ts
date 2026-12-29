@@ -1,0 +1,16 @@
+import { generateWorld } from '../src/gen/worldgen';
+import { newRun } from '../src/sim/run';
+import { walkRoute, routeRooms } from '../src/bot/walker';
+const w = generateWorld(process.argv[2] ?? 'W0');
+const run = newRun(w);
+const { rooms } = routeRooms(w);
+console.log('route rooms', rooms.length);
+let lastRoom = -1, lastFrame = 0; const seq: string[] = [];
+const log: string[] = [];
+(globalThis as any).WALKDBG = (s: string) => { log.push(`f${run.frame} ` + s); };
+const res = walkRoute(run, 60 * 60 * 12, { onFrame: (r) => { if (r.roomId !== lastRoom) { seq.push(`${r.roomId}@${r.frame}`); lastRoom = r.roomId; lastFrame = r.frame; } } });
+console.log(JSON.stringify(res));
+console.log('rooms visited:', seq.slice(-40).join(' '));
+console.log(log.slice(-(+(process.argv[3] ?? 40))).join('\n'));
+const r = run.room, p = run.player;
+console.log('end room', r.id, r.role, 'player', p.x.toFixed(1), p.y.toFixed(1), 'ground', p.ground, 'abil', p.abil, 'hp', p.hp);

@@ -25,7 +25,8 @@ function maxPass(cls: PhysClass, fam: string, nf: boolean, mask: number): { val:
   const f = FAMILIES[fam];
   let capped = false;
   const passes = (p: number) => {
-    const r = crossGate({ fam, p, variant: '', nf, hatch: false }, cls, mask, 1, 2500000);
+    // the ceiling-hazard variant exists for players who own Invert: measure it with Invert in hand
+    const r = crossGate({ fam, p, variant: '', nf, hatch: false }, cls, nf ? mask | (1 << AB.INVERT) : mask, 1, 2500000);
     if (r.capped) capped = true;
     return r.ok;
   };
@@ -118,7 +119,7 @@ function handle(task: Task): any {
   if (task.kind === 'atlas') return atlasMove(cls, task.dx, task.dy);
   if (task.kind === 'audit') {
     let st = buildStamp(task.spec);
-    if (task.edits) { st = { ...st, t: st.t.slice() }; for (let i = 0; i < st.edits.length; i += 3) st.t[st.edits[i + 1] * st.w + st.edits[i]] = st.edits[i + 2]; }
+    if (task.edits) { st = { ...st, t: st.t.slice() }; for (const h of st.hatches) for (let i = 0; i < h.edits.length; i += 3) st.t[h.edits[i + 1] * st.w + h.edits[i]] = h.edits[i + 2]; }
     const r = crossGate(task.spec, cls, task.mask, task.dir, 4000000, false, st);
     return { ok: r.ok === task.expect, got: r.ok, capped: r.capped, states: r.states };
   }
@@ -136,14 +137,17 @@ async function main() {
     const tasks: Task[] = [];
     for (const cls of Object.keys(CLASSES)) for (const f of Object.values(FAMILIES)) {
       if (f.fixed) continue;
-      if (famFilter && !famFilter.includes(f.key)) continue;
-      if (famFilter) { delete result.env[cls][f.key]; delete result.env[cls][f.key + '!']; }
-      for (const nf of f.nfVariant ? [false, true] : [false]) {
+      // filter entries: FAM (both tables) or FAM! (only the ceiling-hazard table)
+      const both = !famFilter || famFilter.includes(f.key), onlyNf = !!famFilter && famFilter.includes(f.key + '!');
+      if (!both && !onlyNf) continue;
+      if (famFilter) { if (both) delete result.env[cls][f.key]; delete result.env[cls][f.key + '!']; }
+      void onlyNf;
+      for (const nf of both ? [false] : []) {
         const n = f.rel.length;
         for (let s = 0; s < 1 << n; s++) {
           let mask = 0;
           for (let i = 0; i < n; i++) if ((s >> i) & 1) mask |= 1 << f.rel[i];
-          if (popcount(mask) > f.maxSub || activeCount(mask) > 3) continue;
+          if (popcount(mask) > f.maxSub || activeCount(mask) > (nf ? 2 : 3)) continue; // (with Invert that makes three actives)
           tasks.push({ kind: 'env', cls, fam: f.key, nf, mask });
         }
       }
@@ -187,7 +191,7 @@ async function main() {
     const tasks: Task[] = [];
     const all = (1 << N_AB) - 1;
     for (const cls of Object.keys(CLASSES)) {
-      const base = (fam: string, nf = false) => (env[cls][fam + (nf ? '!' : '')][0] as number);
+      const base = (fam: string) => (env[cls][fam][0] as number);
       // every gate option: passable with its ability alone at representative sizes, impassable with every other non-relevant ability at once
       for (let a = 0; a < N_AB; a++) for (const o of GATE_OPTIONS[a]) {
         const f = FAMILIES[o.fam];
@@ -199,7 +203,7 @@ async function main() {
           // everything that is neither this ability, nor size-relevant, nor a declared blocker
           let others = all & ~(1 << a) & ~relMask;
           for (const b of o.blockedBy) others &= ~(1 << b);
-          if (o.fam !== 'WALLTOP' && o.fam !== 'SPIKERUN') others &= ~(1 << AB.INVERT); // Invert is handled by the spiked-ceiling variant
+          if (f.nfVariant || o.fam === 'WALLTOP' || o.fam === 'SPIKERUN') others &= ~(1 << AB.INVERT); // Invert: own obstacles, or handled by the ceiling-hazard variant (measured separately)
           if (o.fam === 'SHAFT' || o.variant === 'rough') others &= ~((1 << AB.CLAWS) | (1 << AB.WALLKICK));
           tasks.push({ kind: 'audit', cls, name: `others blocked at ${o.fam}/${o.variant}(${p}) for ${ABILITIES[a].name}`, spec, mask: others, dir: 1, expect: false });
           if (f.twoWay && f.hatchable) {
@@ -211,10 +215,20 @@ async function main() {
           if (!f.twoWay) tasks.push({ kind: 'audit', cls, name: `free return ${o.fam}/${o.variant}(${p})`, spec, mask: 0, dir: -1, expect: true });
         }
       }
-      // spiked-ceiling variants stop Invert
-      for (const fam of ['LEDGE', 'SHAFT', 'PIT', 'LOWPIT']) {
-        const p = base(fam, true) + 2;
-        tasks.push({ kind: 'audit', cls, name: `Invert blocked by ${fam}! (${p})`, spec: { fam, p, variant: '', nf: true, hatch: false }, mask: 1 << AB.INVERT, dir: 1, expect: false });
+      // grounding fields: owning Invert (with any two other actives and every passive) adds nothing
+      for (const f of Object.values(FAMILIES)) {
+        if (f.key === 'WALLTOP') continue; // Invert's own obstacle
+        const relMask = f.rel.reduce((m, i) => m | (1 << i), 0);
+        let solvers = 0;
+        for (let a = 0; a < N_AB; a++) if (GATE_OPTIONS[a].some(o => o.fam === f.key && o.variant === '')) solvers |= 1 << a;
+        const free = all & ~relMask & ~solvers & ~(1 << AB.INVERT);
+        let passives = 0; const actives: number[] = [];
+        for (let a = 0; a < N_AB; a++) if (free & (1 << a)) { if (ABILITIES[a].active) actives.push(a); else passives |= 1 << a; }
+        const p = f.fixed ? 0 : base(f.key) + 2;
+        const sets: number[] = [0];
+        for (let i = 0; i < actives.length; i++) for (let j = i + 1; j < actives.length; j++) sets.push((1 << actives[i]) | (1 << actives[j]));
+        if (actives.length === 1) sets.push(1 << actives[0]);
+        for (const extra of sets) tasks.push({ kind: 'audit', cls, name: `Invert adds nothing at ${f.key}(${p}) under a grounding field [${extra}]`, spec: { fam: f.key, p, variant: '', nf: true, hatch: false }, mask: passives | (1 << AB.INVERT) | extra, dir: 1, expect: false });
       }
       // numeric families: non-relevant abilities add nothing
       for (const f of Object.values(FAMILIES)) {

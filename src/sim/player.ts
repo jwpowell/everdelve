@@ -8,6 +8,7 @@ export interface Env {
   grav: number; // gravity scale: 1 normal, <1 low gravity
   wind: number; // px/s added to airborne target speed (+ = rightward)
   anchors: number[]; // tether rings: x0,y0,x1,y1,...
+  fields?: number[]; // grounding fields (px rects x0,y0,x1,y1,...): gravity cannot be flipped inside them
 }
 
 export interface PEvent { k: string; x: number; y: number; a?: number; b?: number; }
@@ -260,6 +261,13 @@ function pickAnchor(p: Player, env: Env, dx: number, dy: number): number {
 }
 
 /** 0 none, 1 spikes, 2 harmless mist */
+export function inField(p: Player, env: Env): boolean {
+  const f = env.fields;
+  if (!f) return false;
+  for (let i = 0; i < f.length; i += 4) if (p.x + HW > f[i] && p.x - HW < f[i + 2] && p.y + HH > f[i + 1] && p.y - HH < f[i + 3]) return true;
+  return false;
+}
+
 function hazardTouch(p: Player, env: Env): number {
   let res = 0;
   const hh = (p.crouch ? CH : HH) - 1.5, hw = HW - 1.5;
@@ -324,6 +332,12 @@ export function stepPlayer(p: Player, inp: number, env: Env, ev: PEvent[] | null
 
   const ctile = tileAt(env, Math.floor(p.x / 16), Math.floor(p.y / 16));
   p.water = ctile === T.WATER ? 1 : 0;
+  const grounded = inField(p, env);
+  if (grounded && g < 0) {
+    // a grounding field rights us at once
+    p.grav = 1; g = 1; p.ground = 0; p.coy = 0; p.flipCd = 20; p.varj = 0; p.glide = 0; p.glideArm = 0;
+    if (ev) ev.push({ k: 'unflip', x: p.x, y: p.y });
+  }
 
   if (p.burrow) { stepBurrow(p, inp, dir, env, ev); return; }
 
@@ -374,7 +388,9 @@ export function stepPlayer(p: Player, inp: number, env: Env, ev: PEvent[] | null
   }
 
   // ---- ability triggers ----
-  if ((ab & M_INVERT) && (pressed & slotBit(p, AB.INVERT)) && (p.ground || p.coy > 0) && p.flipCd === 0 && canCtl && !p.crouch) {
+  let blinkFromGround = 0;
+  if ((ab & M_INVERT) && (pressed & slotBit(p, AB.INVERT)) && grounded) { if (ev) ev.push({ k: 'deny', x: p.x, y: p.y }); }
+  else if ((ab & M_INVERT) && (pressed & slotBit(p, AB.INVERT)) && (p.ground || p.coy > 0) && p.flipCd === 0 && canCtl && !p.crouch) {
     p.grav = -g; g = p.grav; p.vy = 0; p.ground = 0; p.coy = 0; p.flipCd = 16; p.varj = 0; p.coil = 0; p.ram = 0;
     if (ev) ev.push({ k: 'flip', x: p.x, y: p.y });
   }
@@ -400,7 +416,11 @@ export function stepPlayer(p: Player, inp: number, env: Env, ev: PEvent[] | null
       p.x += bx * n * best; p.y += by * n * best;
       if (!p.ground) p.blinkOk = 0;
       p.blinkCd = BLINK_CD; p.vy = 0; p.varj = 0; p.dashIF = 6; p.cling = 0; p.dashT = 0; p.kickLock = 0;
-      if (by !== 0) { p.ground = 0; p.coy = 0; p.blinkOk = 0; }
+      if (by !== 0) p.blinkOk = 0;
+      // a blink never carries a grounded state with it: no late jump from mid-air after teleporting off a ledge
+      // (this frame's collision pass puts us straight back on the ground if there is floor under the new spot)
+      if (p.ground) blinkFromGround = 1;
+      p.ground = 0; p.coy = 0;
       if (bx !== 0) p.face = bx;
       if (ev) ev.push({ k: 'blink', x: ox, y: oy, a: p.x, b: p.y });
     }
@@ -556,7 +576,7 @@ export function stepPlayer(p: Player, inp: number, env: Env, ev: PEvent[] | null
   }
 
   // ---- move ----
-  const wasGround = p.ground;
+  const wasGround = p.ground || blinkFromGround; // (a blink along the floor is not a landing)
   const vxBefore = p.vx;
   const hx = moveX(p, env, p.vx + p.belt * (50 * F), !p.ground || p.dashT > 0);
   if (hx !== 0) {

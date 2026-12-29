@@ -23,12 +23,16 @@ export interface Stamp {
   w: number; h: number; t: Uint8Array;
   nearY: number; farY: number; // floor rows at the left (near) and right (far) edges
   anchors: number[]; // px, relative to stamp
-  plate: { x: number; y: number } | null; // hatch pressure plate (tile above the floor)
-  edits: number[]; // hatch edits when the plate is pressed: x,y,tile triples
+  hatches: Hatch[]; // far-side pressure plates that open the obstacle for good
   focus: { x: number; y: number }; // obstacle centre (tile), for the map marker
+  fields: number[]; // grounding fields, tile rects x0,y0,x1,y1 (exclusive end): Invert does nothing inside
+  joints: number[]; // chained obstacles: standable cells (x,y pairs) on the seams between them
 }
+/** plate position (the tile above the floor) and the tile edits it applies: x,y,tile triples */
+export interface Hatch { x: number; y: number; edits: number[]; }
 
-export interface GateSpec { fam: string; p: number; variant: string; nf: boolean; hatch: boolean; }
+/** `then`: a second obstacle straight after the first, sharing its exit passage (combined tests). */
+export interface GateSpec { fam: string; p: number; variant: string; nf: boolean; hatch: boolean; then?: GateSpec; }
 
 export interface Family {
   key: string;
@@ -47,15 +51,15 @@ const HORZ = [AB.SKYHOP, AB.DRIFT, AB.DASH, AB.BLINK, AB.RAM, AB.SURGE, AB.COIL]
 export const FAMILIES: Record<string, Family> = {
   LEDGE: { key: 'LEDGE', rel: VERT, pmin: 3, pmax: 22, fixed: false, twoWay: false, nfVariant: true, hatchable: false, maxSub: 5 },
   SHAFT: { key: 'SHAFT', rel: VERT, pmin: 3, pmax: 22, fixed: false, twoWay: false, nfVariant: true, hatchable: false, maxSub: 5 },
-  WALLTOP: { key: 'WALLTOP', rel: VERT, pmin: 3, pmax: 22, fixed: false, twoWay: true, nfVariant: false, hatchable: true, maxSub: 5 },
+  WALLTOP: { key: 'WALLTOP', rel: VERT, pmin: 3, pmax: 22, fixed: false, twoWay: true, nfVariant: true, hatchable: true, maxSub: 5 },
   PIT: { key: 'PIT', rel: HORZ, pmin: 4, pmax: 34, fixed: false, twoWay: true, nfVariant: true, hatchable: true, maxSub: 3 },
   LOWPIT: { key: 'LOWPIT', rel: [AB.SKYHOP, AB.DRIFT, AB.DASH, AB.BLINK, AB.RAM, AB.SURGE], pmin: 2, pmax: 34, fixed: false, twoWay: true, nfVariant: true, hatchable: true, maxSub: 5 },
-  SPIKERUN: { key: 'SPIKERUN', rel: [AB.SKYHOP, AB.DRIFT, AB.DASH, AB.BLINK, AB.RAM, AB.COIL, AB.SURGE], pmin: 3, pmax: 34, fixed: false, twoWay: true, nfVariant: false, hatchable: true, maxSub: 3 },
-  TUNNEL: { key: 'TUNNEL', rel: [], pmin: 0, pmax: 0, fixed: true, twoWay: true, nfVariant: false, hatchable: true, maxSub: 5 },
-  CRACKED: { key: 'CRACKED', rel: [], pmin: 0, pmax: 0, fixed: true, twoWay: true, nfVariant: false, hatchable: true, maxSub: 5 },
-  GRATE: { key: 'GRATE', rel: [], pmin: 0, pmax: 0, fixed: true, twoWay: true, nfVariant: false, hatchable: true, maxSub: 5 },
-  SOILWALL: { key: 'SOILWALL', rel: [], pmin: 0, pmax: 0, fixed: true, twoWay: true, nfVariant: false, hatchable: true, maxSub: 5 },
-  BRITTLE: { key: 'BRITTLE', rel: [], pmin: 0, pmax: 0, fixed: true, twoWay: true, nfVariant: false, hatchable: true, maxSub: 5 },
+  SPIKERUN: { key: 'SPIKERUN', rel: [AB.SKYHOP, AB.DRIFT, AB.DASH, AB.BLINK, AB.RAM, AB.COIL, AB.SURGE], pmin: 3, pmax: 34, fixed: false, twoWay: true, nfVariant: true, hatchable: true, maxSub: 3 },
+  TUNNEL: { key: 'TUNNEL', rel: [], pmin: 0, pmax: 0, fixed: true, twoWay: true, nfVariant: true, hatchable: true, maxSub: 5 },
+  CRACKED: { key: 'CRACKED', rel: [], pmin: 0, pmax: 0, fixed: true, twoWay: true, nfVariant: true, hatchable: true, maxSub: 5 },
+  GRATE: { key: 'GRATE', rel: [], pmin: 0, pmax: 0, fixed: true, twoWay: true, nfVariant: true, hatchable: true, maxSub: 5 },
+  SOILWALL: { key: 'SOILWALL', rel: [], pmin: 0, pmax: 0, fixed: true, twoWay: true, nfVariant: true, hatchable: true, maxSub: 5 },
+  BRITTLE: { key: 'BRITTLE', rel: [], pmin: 0, pmax: 0, fixed: true, twoWay: true, nfVariant: true, hatchable: true, maxSub: 5 },
 };
 
 /** How each ability can be gated: family, variant (special feature), and whether the ability passes any size ('qual') or is measured ('rel'). */
@@ -63,7 +67,7 @@ export interface GateOption { fam: string; variant: string; mode: 'rel' | 'qual'
 export const GATE_OPTIONS: Record<number, GateOption[]> = {
   [AB.SKYHOP]: [{ fam: 'LEDGE', variant: '', mode: 'rel', blockedBy: [] }, { fam: 'PIT', variant: '', mode: 'rel', blockedBy: [] }, { fam: 'LOWPIT', variant: '', mode: 'rel', blockedBy: [] }],
   [AB.DRIFT]: [{ fam: 'PIT', variant: '', mode: 'rel', blockedBy: [] }, { fam: 'LEDGE', variant: 'updraft', mode: 'qual', blockedBy: [] }],
-  [AB.PLUNGE]: [{ fam: 'BRITTLE', variant: '', mode: 'qual', blockedBy: [] }, { fam: 'SPIKERUN', variant: '', mode: 'qual', blockedBy: [AB.INVERT] }],
+  [AB.PLUNGE]: [{ fam: 'BRITTLE', variant: '', mode: 'qual', blockedBy: [] }, { fam: 'SPIKERUN', variant: '', mode: 'qual', blockedBy: [] }],
   [AB.SLIDE]: [{ fam: 'TUNNEL', variant: '', mode: 'qual', blockedBy: [] }],
   [AB.COIL]: [{ fam: 'LEDGE', variant: '', mode: 'rel', blockedBy: [] }],
   [AB.WALLKICK]: [{ fam: 'SHAFT', variant: '', mode: 'qual', blockedBy: [] }],
@@ -80,6 +84,28 @@ export const GATE_OPTIONS: Record<number, GateOption[]> = {
 export const VEST = 4; // vestibule length (tiles); vestibules are 3 tiles high
 
 export function buildStamp(s: GateSpec): Stamp {
+  const a = buildSingle(s);
+  if (!s.then) return a;
+  const b = buildStamp(s.then);
+  // join end to end, lining up a's exit floor with b's entrance floor
+  const ya = Math.max(0, b.nearY - a.farY), yb = Math.max(0, a.farY - b.nearY);
+  const g = new Grid(a.w + b.w, Math.max(ya + a.h, yb + b.h));
+  for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) g.set(x, ya + y, a.t[y * a.w + x]);
+  for (let y = 0; y < b.h; y++) for (let x = 0; x < b.w; x++) g.set(a.w + x, yb + y, b.t[y * b.w + x]);
+  const anchors: number[] = [];
+  for (let i = 0; i < a.anchors.length; i += 2) anchors.push(a.anchors[i], a.anchors[i + 1] + ya * 16);
+  for (let i = 0; i < b.anchors.length; i += 2) anchors.push(b.anchors[i] + a.w * 16, b.anchors[i + 1] + yb * 16);
+  const shift = (h: Hatch, dx: number, dy: number): Hatch => ({ x: h.x + dx, y: h.y + dy, edits: h.edits.map((v, i) => (i % 3 === 0 ? v + dx : i % 3 === 1 ? v + dy : v)) });
+  return {
+    w: g.w, h: g.h, t: g.t, nearY: ya + a.nearY, farY: yb + b.farY, anchors,
+    hatches: [...a.hatches.map(h => shift(h, 0, ya)), ...b.hatches.map(h => shift(h, a.w, yb))],
+    focus: { x: a.focus.x, y: a.focus.y + ya },
+    fields: [...a.fields.map((v, i) => (i % 2 ? v + ya : v)), ...b.fields.map((v, i) => (i % 2 ? v + yb : v + a.w))],
+    joints: [...a.joints.map((v, i) => (i % 2 ? v + ya : v)), a.w - 1, ya + a.farY - 1, a.w, ya + a.farY - 1, ...b.joints.map((v, i) => (i % 2 ? v + yb : v + a.w))],
+  };
+}
+
+function buildSingle(s: GateSpec): Stamp {
   const p = s.p;
   let g: Grid;
   let nearY = 0, farY = 0;
@@ -91,7 +117,8 @@ export function buildStamp(s: GateSpec): Stamp {
     grid.rect(0, fn - 3, VEST - 1, fn - 1, T.EMPTY);
     grid.rect(grid.w - VEST, ff - 3, grid.w - 1, ff - 1, T.EMPTY);
   };
-  const ceilRow = (grid: Grid, x0: number, x1: number, row: number) => { if (s.nf) grid.swap(x0, row, x1, row, T.SOLID, T.SPIKE); };
+  // (`nf` once put hazards on the ceiling; it now lays a grounding field over the whole obstacle instead)
+  const ceilRow = (_grid: Grid, _x0: number, _x1: number, _row: number) => {};
 
   switch (s.fam) {
     case 'LEDGE': {
@@ -269,8 +296,8 @@ export function buildStamp(s: GateSpec): Stamp {
     default:
       throw new Error('unknown gate family ' + s.fam);
   }
-  if (s.variant === 'mist') g.swap(0, 0, g.w - 1, g.h - 1, T.RIFT, T.MIST);
-  return { w: g.w, h: g.h, t: g.t, nearY, farY, anchors, plate, edits, focus };
+  if (s.variant === 'mist') for (let y = 1; y < g.h; y++) for (let x = 0; x < g.w; x++) if (g.get(x, y) === T.RIFT && g.get(x, y - 1) === T.EMPTY) g.set(x, y, T.MIST);
+  return { w: g.w, h: g.h, t: g.t, nearY, farY, anchors, hatches: plate ? [{ x: plate.x, y: plate.y, edits }] : [], focus, fields: s.nf ? [0, 0, g.w, g.h] : [], joints: [] };
 }
 
 /** Mirror a stamp left-right (near side becomes the right edge). */
@@ -283,12 +310,12 @@ export function mirrorStamp(s: Stamp): Stamp {
   }
   const anchors: number[] = [];
   for (let i = 0; i < s.anchors.length; i += 2) anchors.push(s.w * 16 - s.anchors[i], s.anchors[i + 1]);
-  const edits: number[] = [];
-  for (let i = 0; i < s.edits.length; i += 3) edits.push(s.w - 1 - s.edits[i], s.edits[i + 1], s.edits[i + 2]);
   return {
-    w: s.w, h: s.h, t, nearY: s.nearY, farY: s.farY, anchors, edits,
-    plate: s.plate ? { x: s.w - 1 - s.plate.x, y: s.plate.y } : null,
+    w: s.w, h: s.h, t, nearY: s.nearY, farY: s.farY, anchors,
+    hatches: s.hatches.map(h => ({ x: s.w - 1 - h.x, y: h.y, edits: h.edits.map((v, i) => (i % 3 === 0 ? s.w - 1 - v : v)) })),
     focus: { x: s.w - 1 - s.focus.x, y: s.focus.y },
+    fields: s.fields.map((v, i) => (i % 4 === 0 ? s.w - s.fields[i + 2] : i % 4 === 2 ? s.w - s.fields[i - 2] : v)),
+    joints: s.joints.map((v, i) => (i % 2 === 0 ? s.w - 1 - v : v)),
   };
 }
 

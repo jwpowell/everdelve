@@ -157,6 +157,23 @@ export class Layout {
       if (purpose === 'intro' && hazard) wgt *= 0.05; // introduce abilities on something that cannot hurt, if there is one
       cands.push({ spec, cw, ch, gcls, wgt, key });
     }
+    if (req.length === 2) {
+      // chained: one obstacle for each ability, back to back with no room to rest between
+      const single = (ab: number): GateSpec[] => {
+        const out: GateSpec[] = [];
+        for (const o of GATE_OPTIONS[ab]) { const sp = pickGate(o, gcls, held, [ab], this.rng, 99, true); if (sp) out.push(sp); }
+        return out;
+      };
+      const as = single(req[0]), bs = single(req[1]);
+      for (let tries = 0; tries < 6 && as.length && bs.length; tries++) {
+        const a = this.rng.pick(as), b = this.rng.pick(bs);
+        const spec: GateSpec = this.rng.chance(0.5) ? { ...a, then: b } : { ...b, then: a };
+        const st = buildStamp(spec);
+        const cw = Math.ceil((st.w + 14) / CELL_W), ch = Math.ceil((st.h + 2) / CELL_H);
+        if (cw > maxW || ch > maxH) continue;
+        cands.push({ spec, cw, ch, gcls, wgt: cands.length ? 1 : 3, key: 'chain/' + a.fam + '+' + b.fam });
+      }
+    }
     if (!cands.length) return null;
     const c = this.rng.wpick(cands, cands.map(x => x.wgt));
     const u = this.usedFam.get(primary) ?? [];
@@ -342,7 +359,7 @@ export class Layout {
           } else if (sIdx === 3) throw new GenFail('shrine does not fit');
         } else if (shrine && tests < wantTests) {
           let g: PlanG | null = null, req = [A], purpose = 'test';
-          if (k >= 2 && tests >= 1 && rng.chance(0.6)) {
+          if (k >= 2 && tests >= 1 && rng.chance(0.8)) {
             const j = this.ab[rng.int(0, k - 2)];
             g = this.planGate([A, j], heldPost, 'combo', maxW, maxH, renv, dirX);
             if (g) { req = [A, j]; purpose = 'combo'; }
@@ -403,7 +420,7 @@ export class Layout {
     const rng = this.rng;
     const all = this.heldAt(6, false);
     const cand = tries > 250 ? this.rooms.filter(r => !r.boss && r.role !== 'shrine' && r.role !== 'cache' && r.role !== 'threshold')
-      : this.mode === 'chain' ? (rng.chance(0.8) ? this.pre[5] : this.pre[0]) : rng.chance(0.6) ? this.pre[0] : this.pre[5];
+      : rng.chance(this.mode === 'hub' ? 0.5 : 0.8) ? this.pre[5] : this.pre[0];
     const P = rng.pick(cand);
     const s = rng.pick([SIDE.L, SIDE.R]);
     const ns = this.neighborCells(P, s);

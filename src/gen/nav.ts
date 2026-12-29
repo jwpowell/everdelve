@@ -139,7 +139,7 @@ export class Nav {
       const i = pop();
       if (f0 > dist[i]) continue;
       for (let e = st[i]; e < st[i + 1]; e++) {
-        const j = to[e], nf = f0 + fr[e];
+        const j = to[e], nf = Math.fround(f0 + fr[e]); // (distances live in a Float32Array: keep the heap in step)
         if (nf < dist[j]) { dist[j] = nf; push(j, nf); }
       }
     }

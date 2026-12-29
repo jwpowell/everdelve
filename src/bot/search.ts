@@ -15,6 +15,8 @@ export interface SearchOpts {
   weight?: number;
   wantPath?: boolean;
   avoid?: (p: Player) => boolean; // extra pruning (e.g. timed hazards)
+  upright?: boolean; // only count arrival with gravity the right way up (doors are built for that)
+  flyOk?: boolean; // a gravity-flipped player counts as arrived even in mid-air (it can leave an obstacle without landing)
 }
 export interface SearchResult {
   ok: boolean; states: number; capped: boolean;
@@ -143,8 +145,10 @@ export function distField(env: Env, goal: Rect, abil: number): Int32Array {
   const q: number[] = [];
   const pass = (t: number) => !SOLID_T[t] || (t === T.SOIL && (abil & M(AB.BURROW)) !== 0) || (t === T.CRACKED && (abil & M(AB.RAM)) !== 0)
     || (t === T.BRITTLE && (abil & M(AB.PLUNGE)) !== 0) || (t === T.GRATE && (abil & M(AB.BLINK)) !== 0);
-  const gx0 = Math.max(0, Math.floor(goal.x0 / 16)), gx1 = Math.min(w - 1, Math.floor((goal.x1 - 0.01) / 16));
-  const gy0 = Math.max(0, Math.floor(goal.y0 / 16)), gy1 = Math.min(h - 1, Math.floor((goal.y1 - 0.01) / 16));
+  // (a goal beyond the room's edge, such as "through this door", counts from the edge tiles)
+  const cl = (v: number, hi: number) => (v < 0 ? 0 : v > hi ? hi : v);
+  const gx0 = cl(Math.floor(goal.x0 / 16), w - 1), gx1 = cl(Math.floor((goal.x1 - 0.01) / 16), w - 1);
+  const gy0 = cl(Math.floor(goal.y0 / 16), h - 1), gy1 = cl(Math.floor((goal.y1 - 0.01) / 16), h - 1);
   for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) { const i = y * w + x; if (pass(env.t[i])) { d[i] = 0; q.push(i); } }
   for (let qi = 0; qi < q.length; qi++) {
     const i = q[qi], x = i % w, y = (i - x) / w, nd = d[i] + 1;
@@ -235,7 +239,7 @@ export function search(env: Env, starts: Player[], o: SearchOpts): SearchResult 
   };
 
   for (const s of starts) {
-    if (inRect(s, goal) && (!o.needGround || s.ground)) { const i = addNode(s, -1, 0, 0, 0); return finish(i); }
+    if (inRect(s, goal) && (!o.needGround || s.ground) && (!o.upright || s.grav > 0)) { const i = addNode(s, -1, 0, 0, 0); return finish(i); }
     visited.add(keyA(s), keyB(s));
     const i = addNode(clonePlayer(s), -1, 0, 0, 0);
     if (guided) hpush(i, hval(s) * weight); else queue.push(i);
@@ -255,7 +259,7 @@ export function search(env: Env, starts: Player[], o: SearchOpts): SearchResult 
       for (;;) {
         stepPlayer(q, inp, env, null); frames++;
         if (q.hazard) { dead = true; break; }
-        if (inRect(q, goal) && (!o.needGround || q.ground)) { reached = true; break; }
+        if (inRect(q, goal) && (!o.needGround || q.ground || (o.flyOk && q.grav < 0)) && (!o.upright || q.grav > 0)) { reached = true; break; }
         if (frames >= K && !busy(q, inp)) {
           // slow motion (crawling, climbing, drifting): keep going until the state bin actually changes
           if (frames >= 24 || (q.vx === 0 && q.vy === 0) || keyA(q) !== ka0 || keyB(q) !== kb0) break;
@@ -263,10 +267,10 @@ export function search(env: Env, starts: Player[], o: SearchOpts): SearchResult 
         if (frames >= 100) break;
       }
       if (dead) continue;
+      const g = gc[i] + frames;
+      if (reached) { const j = addNode(q, i, inp, frames, g); return finish(j); } // (the goal may lie beyond the bounds: a door)
       if (q.x < bounds.x0 || q.x > bounds.x1 || q.y < bounds.y0 || q.y > bounds.y1) continue;
       if (o.avoid && o.avoid(q)) continue;
-      const g = gc[i] + frames;
-      if (reached) { const j = addNode(q, i, inp, frames, g); return finish(j); }
       if (!visited.add(keyA(q), keyB(q))) continue;
       let h = 0;
       if (guided) { h = hval(q); if (h >= 1e9) continue; }

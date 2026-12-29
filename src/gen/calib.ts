@@ -18,7 +18,8 @@ export function envMax(cls: string, fam: string, nf: boolean, mask: number): num
   const f = FAMILIES[fam];
   let m = 0;
   for (const a of f.rel) if (mask & (1 << a)) m |= 1 << a;
-  const tab = data.env[cls][fam + (nf && f.nfVariant ? '!' : '')];
+  void nf; // (a grounding field makes Invert irrelevant inside an obstacle, so one table serves both cases)
+  const tab = data.env[cls][fam];
   const v = tab[m];
   return v === undefined ? NaN : v; // NaN: combination not calibrated, family unusable here
 }
@@ -31,7 +32,8 @@ export function envMax(cls: string, fam: string, nf: boolean, mask: number): num
 export function pickGate(opt: GateOption, cls: string, full: number, required: number[], rng: RNG, maxP: number, hatch: boolean, minimal = false): GateSpec | null {
   const f = FAMILIES[opt.fam];
   for (const b of opt.blockedBy) if (full & (1 << b)) return null;
-  const nf = f.nfVariant && (full & (1 << AB.INVERT)) !== 0 && !required.includes(AB.INVERT);
+  // owning Invert puts a grounding field over every obstacle that is not Invert's own
+  const nf = (full & (1 << AB.INVERT)) !== 0 && !required.includes(AB.INVERT);
   if (f.fixed) return { fam: f.key, p: 0, variant: opt.variant, nf, hatch: hatch && f.hatchable };
   let lo = f.pmin;
   let relAll = true;
@@ -74,7 +76,8 @@ export function atlas(cls: string, windSign: number): AtlasMove[] {
     });
     // comfortable = a target one tile farther out is also reachable
     const comfy = dx === 0 || Math.abs(dx) === 1 || have.has((dx + Math.sign(dx)) * 100 + m.dy);
-    return { dx, dy: m.dy, f: m.f, masks, comfy };
+    // (measured times include settling; plain walking is simply distance over speed)
+    return { dx, dy: m.dy, f: m.dy === 0 && Math.abs(dx) === 1 ? 7.3 : m.f, masks, comfy };
   });
   atlasCache[key] = a;
   return a;

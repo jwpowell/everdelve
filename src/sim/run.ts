@@ -1,0 +1,273 @@
+// A run in progress: the world, where the player is, and everything that has changed.
+// Deterministic and free of any browser API, so the game, the save system and the
+// test bot all drive exactly the same code.
+import { T, SOLID_T, ABILITIES, IN } from '../core/consts';
+import { Env, Player, PEvent, newPlayer, stepPlayer, grantAbility, isSettled, HW, HH, CH } from './player';
+import { WorldDef, RoomDef, SIDE } from '../gen/types';
+import { LOWG } from '../gen/calib';
+
+export interface GEvent { k: string; x: number; y: number; a?: number; b?: number; s?: string; }
+
+export interface Run {
+  world: WorldDef;
+  frame: number; // frames played (the run clock)
+  roomId: number; room: RoomDef; env: Env;
+  player: Player;
+  /** permanent tile changes per room: flat [index, tile, ...] */
+  edits: Map<number, number[]>;
+  hatches: Set<number>; // gate.id * 4 + hatch index
+  shutters: Set<number>; // shutter ids
+  taken: Set<number>; // pickup ids
+  visited: Uint8Array; // per room: 0 unseen, 1 seen
+  gateSeen: Uint8Array; gatePassed: Uint8Array;
+  events: GEvent[]; // what happened this frame (sound, effects, UI)
+  over: number; // 0 playing, 1 dead, 2 won
+  roomFrames: number; // frames since entering the current room
+  transition: { from: number; side: number } | null; // set on the frame a room change happens
+  stats: { rooms: number; hurt: number; pickups: number; falls: number };
+}
+
+function buildEnv(run: Run, r: RoomDef): Env {
+  const t = r.t.slice();
+  for (const s of r.shutters) if (run.shutters.has(s.id)) t[s.y * r.w + s.x] = s.open;
+  const e = run.edits.get(r.id);
+  if (e) for (let i = 0; i < e.length; i += 2) t[e[i]] = e[i + 1];
+  return { w: r.w, h: r.h, t, grav: r.cls === 'L' ? LOWG : 1, wind: r.wind, anchors: r.anchors, fields: r.fields };
+}
+
+function setTile(run: Run, idx: number, v: number): void {
+  run.env.t[idx] = v;
+  let e = run.edits.get(run.roomId);
+  if (!e) { e = []; run.edits.set(run.roomId, e); }
+  e.push(idx, v);
+}
+
+export function newRun(world: WorldDef): Run {
+  const room = world.rooms[world.startRoom];
+  const run: Run = {
+    world, frame: 0, roomId: room.id, room, env: null as unknown as Env,
+    player: newPlayer(world.startX, world.startY),
+    edits: new Map(), hatches: new Set(), shutters: new Set(), taken: new Set(),
+    visited: new Uint8Array(world.rooms.length), gateSeen: new Uint8Array(world.gates.length), gatePassed: new Uint8Array(world.gates.length),
+    events: [], over: 0, roomFrames: 0, transition: null,
+    stats: { rooms: 0, hurt: 0, pickups: 0, falls: 0 },
+  };
+  enterRoom(run, room.id);
+  return run;
+}
+
+export function enterRoom(run: Run, id: number): void {
+  const r = run.world.rooms[id];
+  run.roomId = id; run.room = r;
+  run.env = buildEnv(run, r);
+  run.roomFrames = 0;
+  if (!run.visited[id]) { run.visited[id] = 1; run.stats.rooms++; }
+  if (r.gate) run.gateSeen[r.gate.id] = 1;
+}
+
+function overlapsTile(p: Player, tx: number, ty0: number, ty1: number): boolean {
+  const hh = p.crouch ? CH : HH;
+  return p.x + HW > tx * 16 && p.x - HW < tx * 16 + 16 && p.y + hh > ty0 * 16 && p.y - hh < ty1 * 16 + 16;
+}
+
+/** Open an obstacle's hatch for good. */
+export function openHatch(run: Run, gateId: number, idx: number): void {
+  const key = gateId * 4 + idx;
+  if (run.hatches.has(key)) return;
+  run.hatches.add(key);
+  const g = run.world.gates[gateId];
+  const r = run.world.rooms[g.room];
+  const e = g.stamp.hatches[idx].edits;
+  if (r.id === run.roomId) for (let i = 0; i < e.length; i += 3) setTile(run, (g.oy + e[i + 1]) * r.w + g.ox + e[i], e[i + 2]);
+  else {
+    let list = run.edits.get(r.id);
+    if (!list) { list = []; run.edits.set(r.id, list); }
+    for (let i = 0; i < e.length; i += 3) list.push((g.oy + e[i + 1]) * r.w + g.ox + e[i], e[i + 2]);
+  }
+}
+
+export function openShutter(run: Run, sid: number): void {
+  if (run.shutters.has(sid)) return;
+  run.shutters.add(sid);
+  for (const s of run.room.shutters) if (s.id === sid) run.env.t[s.y * run.room.w + s.x] = s.open;
+}
+
+function respawn(run: Run): void {
+  const p = run.player;
+  const keep = { abil: p.abil, s0: p.s0, s1: p.s1, s2: p.s2, hp: p.hp, maxHp: p.maxHp, safeX: p.safeX, safeY: p.safeY, safeG: p.safeG, fireCd: p.fireCd, heat: p.heat };
+  const q = newPlayer(p.safeX, p.safeY);
+  Object.assign(q, keep);
+  for (let a = 0; a < ABILITIES.length; a++) if (q.abil & (1 << a) && a === 0) q.airj = 1;
+  q.inv = 70; q.face = p.face;
+  run.player = q;
+}
+
+/** Hurt the player (enemy hit or hazard). Returns true if the hit landed. */
+export function hurtPlayer(run: Run, dmg: number, fromX: number, hazard: boolean): boolean {
+  const p = run.player;
+  if (run.over) return false;
+  if (!hazard && (p.inv > 0 || p.dashIF > 0 || p.burrow)) return false;
+  p.hp -= dmg; run.stats.hurt += dmg;
+  run.events.push({ k: 'hurt', x: p.x, y: p.y, a: dmg });
+  if (p.hp <= 0) { p.hp = 0; run.over = 1; run.events.push({ k: 'death', x: p.x, y: p.y }); return true; }
+  if (hazard) { run.stats.falls++; respawn(run); }
+  else {
+    p.inv = 60; p.hurtT = 14;
+    p.vx = (p.x < fromX ? -1 : 1) * 2.2; p.vy = -2.6 * p.grav;
+    p.dashT = 0; p.slam = 0; p.ram = 0; p.gs = 0; p.cling = 0; p.glide = 0; p.stun = 10;
+  }
+  return true;
+}
+
+const SAFE_FLOOR = new Uint8Array(24);
+SAFE_FLOOR[T.SOLID] = 1; SAFE_FLOOR[T.SLICK] = 1;
+
+function trackSafeGround(run: Run): void {
+  const p = run.player, env = run.env;
+  if (!isSettled(p) || p.grav < 0 || p.crouch) { p.safeT = 0; return; }
+  if (++p.safeT < 6) return;
+  // both feet on plain solid ground, nothing dangerous within a tile
+  const ty = Math.floor((p.y + HH + 1) / 16), txa = Math.floor((p.x - HW) / 16), txb = Math.floor((p.x + HW - 0.01) / 16);
+  if (ty >= env.h || txa < 1 || txb >= env.w - 1) return;
+  if (!SAFE_FLOOR[env.t[ty * env.w + txa]] || !SAFE_FLOOR[env.t[ty * env.w + txb]]) return;
+  for (let y = ty - 2; y <= ty; y++) for (let x = txa - 1; x <= txb + 1; x++) {
+    if (y < 0) continue;
+    const v = env.t[y * env.w + x];
+    if (v === T.SPIKE || v === T.RIFT || v === T.MIST) return;
+  }
+  p.safeX = p.x; p.safeY = p.y; p.safeG = p.grav;
+}
+
+/** Leave through the side the player has crossed. Returns false if there is no door there (should not happen). */
+function changeRoom(run: Run, side: number): boolean {
+  const p = run.player, r = run.room;
+  // global position decides the door
+  const gx = r.cx * 512 + p.x, gy = r.cy * 288 + p.y;
+  for (const d of r.doors) {
+    if (d.side !== side) continue;
+    if (side < 2) { const top = (d.pos - 3) * 16, bot = d.pos * 16; if (p.y < top - 8 || p.y > bot + 8) continue; }
+    else { const l = d.pos * 16, rr = (d.pos + 4) * 16; if (p.x < l - 8 || p.x > rr + 8) continue; }
+    if (d.kind === 1 && d.plateHere) openShutter(run, d.sid);
+    const from = r.id;
+    const to = run.world.rooms[d.to];
+    enterRoom(run, to.id);
+    p.x = gx - to.cx * 512; p.y = gy - to.cy * 288;
+    // step clear of the seam so we do not bounce straight back
+    if (side === SIDE.L) p.x = Math.min(p.x, to.w * 16 - 1); else if (side === SIDE.R) p.x = Math.max(p.x, 1);
+    else if (side === SIDE.U) p.y = Math.min(p.y, to.h * 16 - 1); else p.y = Math.max(p.y, 1);
+    p.safeX = p.x; p.safeY = p.y; p.safeT = 0;
+    if (side < 2) {
+      // remember the doorway as safe ground until something better comes along
+      p.safeX = side === SIDE.L ? to.w * 16 - 24 : 24;
+      p.safeY = to.doors[d.toDoor].pos * 16 - HH;
+    }
+    run.transition = { from, side };
+    run.events.push({ k: 'room', x: p.x, y: p.y, a: to.id });
+    return true;
+  }
+  return false;
+}
+
+const pev: PEvent[] = [];
+
+/** Advance the run by one frame of input. */
+export function stepRun(run: Run, inp: number): void {
+  run.events.length = 0;
+  run.transition = null;
+  if (run.over) return;
+  run.frame++; run.roomFrames++;
+  const env = run.env, r = run.room;
+  let p = run.player;
+  pev.length = 0;
+  stepPlayer(p, inp, env, pev);
+  for (const e of pev) run.events.push(e);
+  if (p.inv > 0) p.inv--;
+  if (p.hurtT > 0) p.hurtT--;
+
+  // breaking through brittle floors and cracked walls
+  {
+    const hh = p.crouch ? CH : HH;
+    const x0 = Math.floor((p.x - HW) / 16), x1 = Math.floor((p.x + HW - 0.001) / 16), y0 = Math.floor((p.y - hh) / 16), y1 = Math.floor((p.y + hh - 0.001) / 16);
+    for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
+      if (tx < 0 || ty < 0 || tx >= env.w || ty >= env.h) continue;
+      const v = env.t[ty * env.w + tx];
+      if (v !== T.BRITTLE && v !== T.CRACKED) continue;
+      // the whole slab goes
+      const stack = [ty * env.w + tx];
+      while (stack.length) {
+        const i = stack.pop()!;
+        if (env.t[i] !== v) continue;
+        setTile(run, i, T.EMPTY);
+        run.events.push({ k: 'break', x: (i % env.w) * 16 + 8, y: Math.floor(i / env.w) * 16 + 8, a: v });
+        const ix = i % env.w;
+        if (ix > 0) stack.push(i - 1); if (ix < env.w - 1) stack.push(i + 1);
+        if (i >= env.w) stack.push(i - env.w); if (i + env.w < env.t.length) stack.push(i + env.w);
+      }
+    }
+  }
+
+  // hazards
+  if (p.hazard) {
+    if (p.hazard === 2) { run.stats.falls++; run.events.push({ k: 'mist', x: p.x, y: p.y }); respawn(run); run.player.inv = 30; }
+    else hurtPlayer(run, 1, p.x, true);
+    p = run.player;
+    if (run.over) return;
+  } else trackSafeGround(run);
+
+  // pressure plates (a tall trigger, so they cannot be hopped over inside a passage)
+  for (const pl of r.plates) {
+    if (pl.kind === 0 ? run.hatches.has(pl.id * 4 + pl.idx) : run.shutters.has(pl.id)) continue;
+    if (!overlapsTile(p, pl.x, pl.y - 2, pl.y)) continue;
+    if (pl.kind === 0) { openHatch(run, pl.id, pl.idx); run.gatePassed[pl.id] = 1; } else openShutter(run, pl.id);
+    run.events.push({ k: 'plate', x: pl.x * 16 + 8, y: pl.y * 16 + 16, a: pl.kind });
+  }
+  // obstacles count as passed once we stand beyond them
+  if (r.gate && !run.gatePassed[r.gate.id] && p.ground) {
+    const g = r.gate, beyond = g.mirrored ? p.x < g.ox * 16 : p.x > (g.ox + g.stamp.w) * 16;
+    if (beyond) run.gatePassed[g.id] = 1;
+  }
+
+  // pickups
+  for (const pk of r.pickups) {
+    if (run.taken.has(pk.gid)) continue;
+    if (Math.abs(p.x - pk.x) > 12 || Math.abs(p.y - pk.y) > 18) continue;
+    run.taken.add(pk.gid); run.stats.pickups++;
+    if (pk.kind === 'ability') {
+      grantAbility(p, pk.id, ABILITIES[pk.id].active);
+      p.hp = p.maxHp;
+      run.events.push({ k: 'ability', x: pk.x, y: pk.y, a: pk.id });
+    } else run.events.push({ k: 'pickup', x: pk.x, y: pk.y, a: pk.id, s: pk.kind });
+  }
+
+  // leaving the room
+  const W = env.w * 16, H = env.h * 16;
+  if (p.x < 0) { if (!changeRoom(run, SIDE.L)) p.x = 0; }
+  else if (p.x >= W) { if (!changeRoom(run, SIDE.R)) p.x = W - 0.01; }
+  else if (p.y < 0) { if (!changeRoom(run, SIDE.U)) { /* above an open ceiling door only */ } }
+  else if (p.y >= H) { if (!changeRoom(run, SIDE.D)) p.y = H - 0.01; }
+}
+
+// ---- saving ----
+export interface SaveData {
+  v: number; seed: string; frame: number; roomId: number;
+  player: Player; edits: [number, number[]][]; hatches: number[]; shutters: number[]; taken: number[];
+  visited: number[]; gateSeen: number[]; gatePassed: number[]; stats: Run['stats'];
+  extra?: unknown;
+}
+export function saveRun(run: Run): SaveData {
+  return {
+    v: 1, seed: run.world.seed, frame: run.frame, roomId: run.roomId, player: { ...run.player },
+    edits: [...run.edits].map(([k, v]) => [k, v.slice()]), hatches: [...run.hatches], shutters: [...run.shutters], taken: [...run.taken],
+    visited: [...run.visited], gateSeen: [...run.gateSeen], gatePassed: [...run.gatePassed], stats: { ...run.stats },
+  };
+}
+export function loadRun(world: WorldDef, s: SaveData): Run {
+  const run = newRun(world);
+  run.frame = s.frame; run.player = { ...newPlayer(0, 0), ...s.player };
+  run.edits = new Map(s.edits.map(([k, v]) => [k, v.slice()])); run.hatches = new Set(s.hatches); run.shutters = new Set(s.shutters); run.taken = new Set(s.taken);
+  run.visited = Uint8Array.from(s.visited); run.gateSeen = Uint8Array.from(s.gateSeen); run.gatePassed = Uint8Array.from(s.gatePassed);
+  run.stats = { ...s.stats };
+  enterRoom(run, s.roomId);
+  return run;
+}
+void SOLID_T; void IN;

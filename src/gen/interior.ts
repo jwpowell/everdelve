@@ -19,6 +19,7 @@ export interface Built {
   bands: [number, number][]; // column ranges used by ledge towers
   times: number[][]; // frames between door cells (Infinity if not connected)
   nav: Nav; dists: Float32Array[]; // base-move travel time from each door
+  fromNear: Float32Array | null; fromFar: Float32Array | null; // ... and from each mouth of the obstacle
 }
 
 interface Level { row: number; side: number; /* 0 left half, 1 right half, 2 full */ solid: boolean; c0: number; c1: number; }
@@ -258,6 +259,8 @@ export function styleFor(biome: number, role: string, rng: RNG): Style {
   return s;
 }
 
+const APPROACH = 3; // columns outside each obstacle mouth kept free of footholds
+
 export function buildRoom(r: PRoom, rng0: RNG): Built {
   const w = r.cw * CELL_W, h = r.ch * CELL_H;
   let lastErr = '';
@@ -296,6 +299,10 @@ export function buildRoom(r: PRoom, rng0: RNG): Built {
         buildPart(g, rng.fork('R'), ox + stamp.w, w - 2, rp, style, ground, ceil, bands, simple);
         const nx = r.gate.dirX > 0 ? ox : ox + stamp.w - 1, fx = r.gate.dirX > 0 ? ox + stamp.w - 1 : ox;
         nearCell = (oy + stamp.nearY - 1) * w + nx; farCell = (oy + stamp.farY - 1) * w + fx;
+        // Clean approach: nothing to stand on just outside a mouth above its floor. An obstacle is measured from a
+        // standing start in its entrance; a ledge beside the mouth would let a player come in higher than that.
+        for (const [mx0, row] of [[ox - APPROACH, leftRow], [ox + stamp.w, rightRow]] as const)
+          for (let x = mx0; x < mx0 + APPROACH; x++) for (let y = row - 2; y < row; y++) if (x > 0 && x < w - 1 && g.get(x, y) !== T.EMPTY) g.set(x, y, T.EMPTY);
       } else {
         buildPart(g, rng.fork('P'), 1, w - 2, r.doors.map(portOf), style, ground, ceil, bands, simple);
       }
@@ -319,10 +326,12 @@ export function buildRoom(r: PRoom, rng0: RNG): Built {
         if (stamp) { decorate(g, rng.fork('dl'), 1, ox - 1, ground, ceil, bands, style, keepClear); decorate(g, rng.fork('dr'), ox + stamp.w, w - 2, ground, ceil, bands, style, keepClear); }
         else decorate(g, rng.fork('d'), 1, w - 2, ground, ceil, bands, style, keepClear);
       }
-      let v = validate(g, r, doorCells, nearCell, farCell);
-      if (!v && !simple) { g.t.set(snapshot); v = validate(g, r, doorCells, nearCell, farCell); }
+      const joints: number[] = [];
+      if (stamp) for (let i = 0; i < stamp.joints.length; i += 2) joints.push((oy + stamp.joints[i + 1]) * w + ox + stamp.joints[i]);
+      let v = validate(g, r, doorCells, nearCell, farCell, joints);
+      if (!v && !simple) { g.t.set(snapshot); v = validate(g, r, doorCells, nearCell, farCell, joints); }
       if (!v) throw new GenFail(debugLast.why.replace(/\d+/g, 'N'));
-      return { t: g.t, doorCells, stamp, ox, oy, nearCell, farCell, ground, ceil, bands, times: v.times, nav: v.nav, dists: v.dists };
+      return { t: g.t, doorCells, stamp, ox, oy, nearCell, farCell, ground, ceil, bands, times: v.times, nav: v.nav, dists: v.dists, fromNear: v.fromNear, fromFar: v.fromFar };
     } catch (e) {
       if (!(e instanceof GenFail)) throw e;
       lastErr = e.message;
@@ -353,7 +362,7 @@ function sealPockets(g: Grid, doorCells: number[]): void {
   for (let i = 0; i < w * h; i++) if (!seen[i] && t[i] !== T.SOLID && t[i] !== T.SLICK) t[i] = T.SOLID;
 }
 
-interface Valid { times: number[][]; nav: Nav; dists: Float32Array[]; }
+interface Valid { times: number[][]; nav: Nav; dists: Float32Array[]; fromNear: Float32Array | null; fromFar: Float32Array | null; }
 /** last failed validation, for the shake-out tool */
 export const debugLast: { t: Uint8Array | null; w: number; why: string; cells: number[] } = { t: null, w: 0, why: '', cells: [] };
 function fail(g: Grid, why: string, cells: number[]): null { debugLast.t = g.t.slice(); debugLast.w = g.w; debugLast.why = why; debugLast.cells = cells; return null; }
@@ -363,7 +372,7 @@ function fail(g: Grid, why: string, cells: number[]): null { debugLast.t = g.t.s
  * with base moves, and no standable cell anywhere in the room may be a trap: from every one of
  * them some door must be reachable with no abilities.
  */
-function validate(g: Grid, r: PRoom, doorCells: number[], nearCell: number, farCell: number): Valid | null {
+function validate(g: Grid, r: PRoom, doorCells: number[], nearCell: number, farCell: number, joints: number[]): Valid | null {
   sealPockets(g, doorCells);
   const nav = new Nav(g, r.cls, r.wind);
   const n = r.doors.length;
@@ -377,8 +386,10 @@ function validate(g: Grid, r: PRoom, doorCells: number[], nearCell: number, farC
       if (r.doors[i].area === r.doors[j].area && !(t < Infinity)) return fail(g, `door ${i} cannot reach door ${j}`, [doorCells[i], doorCells[j]]);
     }
   }
+  let fromNear: Float32Array | null = null, fromFar: Float32Array | null = null;
   if (r.gate) {
     const dn = nav.reach([nearCell]), df = nav.reach([farCell]);
+    fromNear = dn; fromFar = df;
     for (let i = 0; i < n; i++) {
       const c = r.doors[i].area === 0 ? nearCell : farCell;
       const back = r.doors[i].area === 0 ? dn : df;
@@ -386,7 +397,7 @@ function validate(g: Grid, r: PRoom, doorCells: number[], nearCell: number, farC
     }
   }
   // (the far side of an obstacle is always free to leave: hatch or drop, proven by the gate audit)
-  const out = nav.reachTo(r.gate ? [...doorCells, nearCell, farCell] : doorCells);
+  const out = nav.reachTo(r.gate ? [...doorCells, nearCell, farCell, ...joints] : doorCells);
   for (let i = 0; i < out.length; i++) if (nav.stand[i] && !(out[i] < Infinity)) return fail(g, 'trap', [i]);
-  return { times, nav, dists };
+  return { times, nav, dists, fromNear, fromFar };
 }

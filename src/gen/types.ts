@@ -54,6 +54,7 @@ export interface RoomDef {
   pickups: PickupDef[];
   spawns: SpawnDef[];
   anchors: number[];
+  fields: number[]; // grounding fields, px rects x0,y0,x1,y1
   props: PropDef[];
   lights: LightDef[];
   boss: number; // index into world.bosses or -1
@@ -62,11 +63,20 @@ export interface RoomDef {
   /** standing cells for each door (tile index), used by checks and the bot */
   doorCells: number[];
   /** hatch plates and shutters in this room: tile index -> id */
-  plates: { x: number; y: number; id: number; kind: number }[]; // kind 0 = gate hatch (id = gate id), 1 = door shutter (id = sid)
-  shutters: { x: number; y: number; id: number }[]; // SHUT tiles belonging to door shutter `id`
+  plates: { x: number; y: number; id: number; kind: number; idx: number }[]; // kind 0 = obstacle hatch (id = gate id, idx = which hatch), 1 = door shutter (id = sid)
+  shutters: { x: number; y: number; id: number; open: number }[]; // SHUT tiles belonging to door shutter `id`, and what they become
+  /** base-move travel time in frames between door cells (Infinity across an obstacle) */
+  times: number[][];
+  /** travel time from each door to its side's obstacle mouth and back, frames (gate rooms) */
+  toMouth: number[]; fromMouth: number[];
+  feature: string; // '', start, shrine, cache, boss, arena, final
+  spot: { x: number; y: number }; // feature position (px): pedestal, chest, start point, arena centre
+  held: number; // abilities the player legitimately holds on first arrival
+  pre: boolean; // reached before this zone's ability
+  ground: Int16Array; ceil: Int16Array; // terrain profile for decoration and spawning
 }
 
-export interface RouteStep { kind: string; room: number; ability: number; gate: number; label: string; }
+export interface RouteStep { kind: string; room: number; ability: number; gate: number; label: string; path: number[]; /* rooms walked to get here */ secs: number; }
 
 export interface WorldDef {
   seed: string; seedN: number;
@@ -80,5 +90,7 @@ export interface WorldDef {
   nShutters: number; nPickups: number;
   finalRoom: number;
   style: string; // macro layout style, for reporting
-  genMs: number;
+  genMs: number; attempt: number;
+  backtrack: number[]; // seconds of already-cleared rooms between each loop's end and the next threshold
+  routeSecs: number; // walking time of the intended route with no abilities used for speed
 }

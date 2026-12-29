@@ -21,7 +21,7 @@ export function playerWith(mask: number, x: number, y: number): Player {
 }
 
 export function stampEnv(st: Stamp, cls: PhysClass): Env {
-  return { w: st.w, h: st.h, t: st.t, grav: cls.grav, wind: cls.wind, anchors: st.anchors };
+  return { w: st.w, h: st.h, t: st.t, grav: cls.grav, wind: cls.wind, anchors: st.anchors, fields: st.fields.map(v => v * 16) };
 }
 
 /** Can `mask` cross the gate? dir 1 = near to far, -1 = far back to near. */
@@ -42,7 +42,7 @@ export function crossGate(spec: GateSpec, cls: PhysClass, mask: number, dir: num
     r.ram = 1; r.vx = dir * RAM_V; r.prev = slotBit(r, AB.RAM) | (dir > 0 ? IN.R : IN.L);
     starts.push(r);
   }
-  return search(env, starts, { goal: dir > 0 ? e.farRect : e.nearRect, needGround: true, guided: true, weight: 2, maxStates, wantPath });
+  return search(env, starts, { goal: dir > 0 ? e.farRect : e.nearRect, needGround: true, flyOk: true, guided: true, weight: 2, maxStates, wantPath });
 }
 
 export function maskOf(ids: number[]): number { let m = 0; for (const i of ids) m |= 1 << i; return m; }
