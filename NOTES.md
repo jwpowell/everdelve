@@ -155,7 +155,24 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
 - Time units: player speeds are px/frame (`RUN = 132/60`).
 
 ## Status / next
-See the end of this file for the running log.
+**Handed over for playtest on 2026-12-29; waiting for the playtester's impressions.** They reply with how it felt, not
+with technical instructions: work out the cause, fix it, run `bash tools/suite.sh`, push, hand back.
+
+- Public: https://github.com/jwpowell/everdelve, played at https://jwpowell.github.io/everdelve/ (pushing `main` publishes the
+  committed `Everdelve.html`; nothing is rebuilt on the way). The Pocket Lab index (repo `jwpowell/pocket-lab`, `ELSEWHERE` in
+  `scripts/build.py`) links to it. No licence chosen yet (the owner's call).
+- Last full suite, on the published build (7571cd0 plus README): 31 steps, all passed. Interface 107/107; audio page 35/35;
+  nine whole-run replays match the bot in every value of every frame; frame pacing 0 late frames at 1080p (GPU and software,
+  with and without sound); audit 1113/1113; lobe guarantees 100% on 5,000 worlds; generation 20,002 seeds, worst 964 ms;
+  verify 2,000 quick and 150 full, 0 failures; 300/300 whole runs (9.0 min of bot play, 4.9 to 13.9); 600/600 fights;
+  floor shocks 0 hits with and without 20 frames of slack; stress 5,624/5,624 fights, 0 crashes.
+- Open, none of them failing checks: a person's run length is unmeasured (target 45 to 60 min); the strongest three-modifier
+  loadouts beat the final boss in about 20 s against 60 s for a plain Needle; `foefeat` counts 41 of 1,585 enemy placements
+  as pinned at some point (none in a wall, none jittering); one fight step took 11 ms on a machine loaded with 30 workers
+  (average 1.9 us; the page shows no late frame); the page has no favicon (a 404 for the domain's one in the console);
+  Safari untested; a gamepad alone cannot start the sound.
+- Working method the owner asked for: Sonnet high / Opus medium / Opus xhigh agents in worktrees, small proof budgets, the
+  suite once on main, wide jobs on all threads.
 
 ## Log
 - Movement + calibration + generator + verifier + walker bot done; browser shell with rectangle art runs.
