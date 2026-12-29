@@ -25,6 +25,8 @@ export function howText(ability: number, input: Input, p: Player | null): string
   return s.replace(/\bJUMP\b/g, `[${input.label('jump')}]`).replace(/\bDOWN\b/g, `[${input.label('down')}]`).replace(/\bUP\b/g, `[${input.label('up')}]`);
 }
 
+/** Where the world sits under the interface: the view's top-left in world px, and interface px per world px. */
+export interface Cam { x: number; y: number; s: number; }
 interface Banner { title: string; sub: string; color: string; t: number; dur: number; }
 interface Toast { text: string; color: string; t: number; icon?: string[]; }
 
@@ -55,6 +57,12 @@ export class Hud {
     if (r.biome !== this.lastBiome) { this.lastBiome = r.biome; this.show(b.name, b.rule, BIOME_TINT[b.key] ?? COL.text, first ? 260 : 230); }
     if (r.feature === 'final' && !run.cleared.has(r.id)) {
       if (run.cores < run.world.coresNeeded) this.say(`The Heart is sealed: ${run.cores} of ${run.world.coresNeeded} sigils`, COL.sigil, ICON.lock);
+    }
+    // rooms worth a word, the first time each is seen with something still in it
+    const waiting = r.pickups.some(q => !run.taken.has(q.gid));
+    if (!this.said.has('room' + r.id) && waiting) {
+      if (r.feature === 'shrine') { this.said.add('room' + r.id); this.say('A shrine: something to learn here', COL.ability, ICON.mShrine); }
+      else if (r.feature === 'cache') { this.said.add('room' + r.id); this.say('A cache', COL.weapon, ICON.mCache); }
     }
   }
 
@@ -96,7 +104,7 @@ export class Hud {
   }
 
   /** quiet: something modal sits on top, so leave out the banner and the pedestal prompt */
-  draw(ui: UI, run: Run, input: Input, quiet = false): void {
+  draw(ui: UI, run: Run, input: Input, quiet = false, cam: Cam | null = null): void {
     const p = run.player, W = ui.W, H = ui.H;
     const low = p.hp > 0 && p.hp <= 2;
     // ---- edges: low health and the sting of a hit ----
@@ -196,10 +204,10 @@ export class Hud {
     if (this.clock) ui.text(clockText(run.frame), W - 6, 6, COL.dim, { align: 2, outline: true });
 
     // ---- pedestal prompt, bottom centre ----
-    if (run.near >= 0 && !run.over && !quiet) this.prompt(ui, run, input);
+    if (run.near >= 0 && !run.over && !quiet) this.prompt(ui, run, input, cam);
   }
 
-  private prompt(ui: UI, run: Run, input: Input): void {
+  private prompt(ui: UI, run: Run, input: Input, cam: Cam | null): void {
     const pk = run.room.pickups.find(q => q.gid === run.near);
     if (!pk) return;
     const here = run.swapped.get(pk.gid) ?? pk.id;
@@ -211,9 +219,20 @@ export class Hud {
     else if (run.mods.includes(here)) { can = false; after = 'You already carry this one.'; }
     else if (run.mods.length < MAX_MODS) after = `Modifier ${run.mods.length + 1} of ${MAX_MODS}.`;
     else { verb = 'Swap for'; after = `Gives up your oldest, ${MODS[run.mods[0]].name}, which stays here.`; }
-    const W = ui.W, w = Math.min(270, W - 150), x = (W - w) >> 1;
+    const W = ui.W, w = Math.min(250, W - 150);
     const lines = wrapText(desc, w - 12);
-    const h = 26 + lines.length * 10, y = ui.H - h - 22;
+    const h = 26 + lines.length * 10;
+    // by the pedestal, clear of the player: above their head if there is room, else under their feet
+    let x = (W - w) >> 1, y = ui.H - h - 22;
+    if (cam) {
+      const px = Math.round((pk.x - cam.x) * cam.s), py = Math.round((run.player.y - cam.y) * cam.s), gap = Math.round(22 * cam.s);
+      x = Math.max(4, Math.min(W - w - 4, px - (w >> 1)));
+      y = py - gap - h;
+      const below = y < 36;
+      if (below) y = Math.min(ui.H - h - 22, py + gap);
+      const nx = Math.max(x + 6, Math.min(x + w - 11, px - 2));
+      for (let i = 0; i < 3; i++) ui.rect(nx + i, below ? y - 3 + i : y + h + 2 - i, 5 - i * 2, 1, col);
+    }
     ui.panel(x, y, w, h, col);
     let cx = x + 6;
     if (can) { cx += ui.keycap(input.label('up'), cx, y + 4, true) + 4; cx += ui.text(verb, cx, y + 5, COL.text) + 5; }

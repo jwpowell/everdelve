@@ -60,6 +60,7 @@ export class Input {
   lastDevice: 'keys' | 'pad' = 'keys';
   /** something was pressed since the game last looked (used to unlock sound) */
   anyPress = false;
+  private padMute = false;
   padConnected = false;
   /** when set, bound game keys do not act as menu keys (a text field has the keyboard) */
   textMode = false;
@@ -95,10 +96,15 @@ export class Input {
       this.padPrev = this.padDown;
       this.padDown = gp.buttons.map(b => b.pressed || b.value > 0.5);
       this.padAxes = [gp.axes[0] ?? 0, gp.axes[1] ?? 0];
+      // after a binding is taken or a screen closes, buttons still held count for nothing until all are let go
+      if (this.padMute) {
+        if (this.padDown.some(d => d)) { this.padAct = now; return; }
+        this.padMute = false;
+      }
       for (let b = 0; b < this.padDown.length; b++) {
         if (this.padDown[b] && !this.padPrev[b]) {
           this.anyPress = true; this.lastDevice = 'pad';
-          if (this.capturePad) { const c = this.capturePad; this.capturePad = null; c(b); this.padPrev = this.padDown; return; }
+          if (this.capturePad) { const c = this.capturePad; this.capturePad = null; c(b); this.padMute = true; this.padAct = new Set(); return; }
           this.padPressed.add(b);
         }
       }
@@ -116,9 +122,9 @@ export class Input {
   takeKey(code: string): boolean { const h = this.rawPressed.has(code); this.rawPressed.delete(code); return h; }
   clearPressed(): void { this.pressed.clear(); this.rawPressed.clear(); this.padPressed.clear(); }
   /** Forget everything held (after a modal that swallowed the key-ups). */
-  release(): void { this.down.clear(); this.clearPressed(); }
+  release(): void { this.down.clear(); this.clearPressed(); this.padMute = true; this.padAct = new Set(); }
 
-  /** Menu input for this step. Arrow keys, Enter and Escape always work; so do the bound moves, jump (accept) and pause (back), and A / B / Start on a pad. */
+  /** Menu input for this step; does not use up the presses. Arrow keys, Enter and Escape always work; so do the bound moves, jump (accept) and pause (back), and A / B / Start on a pad. */
   nav(): Nav {
     const game = !this.textMode;
     const dirHeld = (a: 'up' | 'down' | 'left' | 'right', code: string) => this.down.has(code) || this.padAct.has(a) || (game && this.keys[a].some(k => this.down.has(k)));
@@ -133,8 +139,7 @@ export class Input {
       back: this.rawPressed.has('Escape') || this.padPressed.has(1) || this.padPressed.has(9) || (game && this.pressed.has('pause')),
       any: this.rawPressed.size > 0 || this.padPressed.size > 0 || this.pressed.size > 0,
     };
-    this.clearPressed();
-    return n;
+    return n; // the caller clears the presses once the screen has had its look (see Game.step)
   }
 
   /** The sim's input word for this frame. */

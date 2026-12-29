@@ -55,7 +55,7 @@ export class TitleScreen implements Screen {
   private build(): Menu {
     const g = this.game, save = loadSave();
     const items: Item[] = [];
-    if (save) items.push({ label: 'Continue', value: () => `${save.seed}  ${clockText(save.frame)}`, act: () => g.continueRun(), hint: 'Pick up the run you left.' });
+    if (save) items.push({ label: 'Continue', value: () => clockText(save.frame), act: () => g.continueRun(), hint: `Pick up the run you left: seed ${save.seed}, ${pop(save.player.abil)} abilit${pop(save.player.abil) === 1 ? 'y' : 'ies'} found.` });
     items.push({ label: 'New run', act: () => (save ? g.push(new ConfirmScreen(g, 'Start a new run?', 'The run you left will be lost.', 'Start anew', () => g.newRun())) : g.newRun()), hint: () => (g.settings.allUnlocked ? 'A new world, drawn from everything (playtester switch is on).' : `A new world, ${poolText(profilePool(g.profile))}.`) });
     items.push({ label: 'Enter a seed', act: () => g.push(new SeedScreen(g)), hint: 'Play a particular world. The same seed is always the same world.' });
     items.push({ label: 'The pool', value: () => `${poolSize(profilePool(g.profile))}/${poolSize(FULL_POOL)}`, act: () => g.push(new CollectionScreen(g)), hint: 'What new worlds are made from, and what has yet to join.' });
@@ -98,7 +98,7 @@ export class SeedScreen implements Screen {
     const inp = this.game.input;
     inp.textMode = true;
     inp.onRawKey = (code, key, ctrl) => {
-      if (ctrl) return false; // paste and friends
+      if (ctrl || this.game.top() !== this) return false; // paste and friends; and nothing while a question is up
       if (code === 'Backspace') { this.text = this.text.slice(0, -1); this.game.audio.ui('type'); return true; }
       if (key.length === 1 && /[A-Za-z0-9-]/.test(key)) { this.add(key); return true; }
       return key.length === 1; // swallow other printable keys so they do nothing
@@ -110,10 +110,14 @@ export class SeedScreen implements Screen {
     if (t !== this.text) { this.text = t; this.game.audio.ui('type'); }
   }
   /** pasted text (Ctrl+V) arrives here */
-  paste(s: string): void { this.text = ''; this.add(s.trim()); }
+  paste(s: string): void { if (this.game.top() !== this) return; this.text = ''; this.add(s.trim()); }
   update(nav: Nav): void {
     if (nav.back) { this.game.audio.ui('back'); this.game.pop(); return; }
-    if (nav.ok) { this.game.audio.ui('select'); this.game.newRun(this.text || undefined, this.text !== ''); }
+    if (nav.ok) {
+      const g = this.game, go = () => g.newRun(this.text || undefined, this.text !== '');
+      g.audio.ui('select');
+      if (loadSave()) g.push(new ConfirmScreen(g, 'Start a new run?', 'The run you left will be lost.', 'Start anew', go)); else go();
+    }
   }
   draw(ui: UI): void {
     const W = ui.W, H = ui.H;

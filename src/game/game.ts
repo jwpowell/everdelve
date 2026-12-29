@@ -19,7 +19,7 @@ import { Settings, loadSettings, saveSettings, loadSave, writeSave, clearSave } 
 import { Profile, loadProfile, profilePool, creditRun, Credit } from './meta';
 import { makeNote, addNote, clockText, abilitiesHeld } from './notes';
 import { WEAPONS, MODS } from '../sim/arms';
-import { setLoadout, enterRoom } from '../sim/run';
+import { setLoadout, enterRoom, hurtPlayer } from '../sim/run';
 
 const STEP = 1000 / 60;
 
@@ -35,7 +35,7 @@ export class Game {
   run: Run | null = null;
   private stack: Screen[] = [];
   private acc = 0; private last = 0;
-  private endT = 0; private ended = false;
+  private endT = 0; private ended = false; private banked: Credit | null = null;
   private scene = '';
   private unlocked = false;
   frames = 0; // rendered frames
@@ -117,25 +117,33 @@ export class Game {
   }
   private begin(run: Run): void {
     this.clearStack();
-    this.run = run; this.endT = 0; this.ended = false;
+    this.run = run; this.endT = 0; this.ended = false; this.banked = null;
     this.renderer.setRun(run); this.renderer.resize();
     this.hud.reset(run);
     this.input.release();
     this.last = performance.now(); this.acc = 0;
     this.sceneChanged();
   }
-  saveNow(): void { if (this.run && !this.run.over && !this.ended) writeSave(saveRun(this.run)); }
+  saveNow(): void { if (this.run && !this.run.over && !this.ended && !this.banked) writeSave(saveRun(this.run)); }
   saveAndQuit(): void { this.saveNow(); this.toTitle('The run is saved.'); }
   /** The run is over, one way or another: bank it, drop the save, show what happened. */
   finishRun(kind: 'dead' | 'won' | 'abandon'): void {
     const run = this.run;
     if (!run || this.ended) return;
+    const credit = this.bank(kind);
     this.ended = true;
-    clearSave();
-    const credit: Credit = creditRun(this.profile, { won: kind === 'won', died: kind === 'dead', bosses: run.stats.bosses, kills: run.stats.kills, rooms: run.stats.rooms, frames: run.frame });
     this.clearStack();
     this.push(new SummaryScreen(this, run, kind, credit));
     if (credit.unlocked.length) this.audio.ui('unlock');
+  }
+  /** Drop the save and count the run, once, the moment it ends (so closing the page then changes nothing). */
+  private bank(kind: 'dead' | 'won' | 'abandon'): Credit {
+    const run = this.run!;
+    if (!this.banked) {
+      clearSave();
+      this.banked = creditRun(this.profile, { won: kind === 'won', died: kind === 'dead', bosses: run.stats.bosses, kills: run.stats.kills, rooms: run.stats.rooms, frames: run.frame });
+    }
+    return this.banked;
   }
 
   // ------------------------------------------------------------ settings
@@ -211,10 +219,10 @@ export class Game {
     this.hud.onEvents(run, run.events);
     for (const e of run.events) {
       if (e.k === 'room') this.saveNow();
-      else if (e.k === 'ability' && e.a !== undefined) this.push(new AbilityScreen(this, e.a));
+      else if (e.k === 'ability' && e.a !== undefined && !this.manual) this.push(new AbilityScreen(this, e.a));
       else if (e.k === 'pickup' && (e.s === 'core' || e.s === 'maxhp')) this.saveNow();
     }
-    if (run.over && !this.ended && this.endT === 0) { this.endT = 1; clearSave(); }
+    if (run.over && !this.ended) this.bank(run.over === 2 ? 'won' : 'dead');
     this.sceneChanged();
   }
 
@@ -229,11 +237,12 @@ export class Game {
     }
     if (inp.takeKey('F3')) { this.settings.perf = !this.settings.perf; saveSettings(this.settings); }
     const top = this.top();
-    if (top) { top.update(inp.nav()); return; }
+    if (top) { top.update(inp.nav()); inp.clearPressed(); return; }
     const run = this.run;
     if (!run) { this.toTitle(); return; }
     if (run.over) {
       // let the moment land, then the summary
+      this.bank(run.over === 2 ? 'won' : 'dead');
       if (++this.endT > (run.over === 2 ? 70 : 85)) this.finishRun(run.over === 2 ? 'won' : 'dead');
       inp.clearPressed();
       return;
@@ -269,6 +278,7 @@ export class Game {
     this.input.poll();
     this.acc += dt;
     let n = 0;
+    if (this.manual) this.acc = 0; // someone else is stepping the game
     while (this.acc >= STEP && n < 5) { this.step(); this.acc -= STEP; n++; }
     if (n === 5) this.acc = 0;
     this.draw(this.playing() ? this.acc / STEP : 1);
@@ -288,8 +298,11 @@ export class Game {
     ui.begin(r);
     if (run && !covered) {
       // the HUD belongs to play: under a menu or the map it would only be clutter
-      if (!this.stack.length || this.top()!.name === 'ability') this.hud.draw(ui, run, this.input, this.stack.length > 0);
-      if (run.over && this.endT > 0) ui.shade(Math.min(0.6, this.endT / 120), run.over === 2 ? '#fff4d0' : COL.ink);
+      if (!this.stack.length || this.top()!.name === 'ability') {
+        const cam = typeof r.camX === 'number' && typeof r.camY === 'number' ? { x: r.camX, y: r.camY, s: r.ts / 16 / ui.k } : null;
+        this.hud.draw(ui, run, this.input, this.stack.length > 0, cam);
+      }
+      if (run.over && !this.ended) ui.shade(Math.min(0.6, this.endT / 120), run.over === 2 ? '#fff4d0' : COL.ink);
     }
     for (const s of this.stack) s.draw(ui);
     if (this.settings.perf) this.drawPerf(ui);
@@ -325,7 +338,7 @@ export class Game {
         case 'seed': this.push(new SeedScreen(this)); break;
         case 'notes': this.push(new NotesScreen(this)); break;
         case 'ability': { const r2 = needRun(); this.clearStack(); const a = r2.world.abilities[0]; grantAbility(r2.player, a, ABILITIES[a].active); this.push(new AbilityScreen(this, a)); break; }
-        case 'dead': { const r2 = needRun(); r2.player.hp = 0; r2.over = 1; r2.causeOfDeath = 'enemy'; clearSave(); this.finishRun('dead'); break; }
+        case 'dead': { const r2 = needRun(); r2.player.hp = 0; r2.over = 1; r2.causeOfDeath = 'enemy'; this.finishRun('dead'); break; }
         case 'won': { const r2 = needRun(); r2.over = 2; this.finishRun('won'); break; }
         default: throw new Error('no such screen: ' + name + (run ? '' : ''));
       }
@@ -335,6 +348,20 @@ export class Game {
     setHp: (hp: number, max?: number) => { if (this.run) { if (max) this.run.player.maxHp = max; this.run.player.hp = hp; } },
     loadout: (weapon: number, mods: number[]) => { if (this.run) setLoadout(this.run, weapon, mods); },
     cores: (n: number) => { if (this.run) this.run.cores = n; },
+    /** Hurt the player through the simulation's own rule (enough of it is a real death). */
+    hurt: (n = 1, hazard = false) => { const run = this.run; if (run && !run.over) { run.player.inv = 0; hurtPlayer(run, n, run.player.x, hazard); } },
+    /**
+     * What drawing costs, in ms per frame, each forced through to pixels: the world alone, then the
+     * world with the interface as it stands now (HUD, or whatever screen is up).
+     */
+    bench: (n = 120) => {
+      const g = this.renderer.ctx, run = this.run;
+      const time = (f: () => void) => { const t0 = performance.now(); for (let i = 0; i < n; i++) { f(); g.getImageData(0, 0, 1, 1); } return (performance.now() - t0) / n; };
+      const covered = this.stack.some(s => s.opaque);
+      const world = run && !covered ? time(() => this.renderer.draw(1)) : time(() => { g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#000'; g.fillRect(0, 0, this.canvas.width, this.canvas.height); });
+      const all = time(() => { this.ui.t++; this.draw(1); });
+      return { world, all, ui: all - world };
+    },
     /** Mark rooms as seen (all, or the first n along the intended route) and note their obstacles. */
     reveal: (n = 9999) => {
       const run = this.run; if (!run) return;
