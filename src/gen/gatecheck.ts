@@ -45,4 +45,27 @@ export function crossGate(spec: GateSpec, cls: PhysClass, mask: number, dir: num
   return search(env, starts, { goal: dir > 0 ? e.farRect : e.nearRect, needGround: true, flyOk: true, guided: true, weight: 2, maxStates, wantPath });
 }
 
+/**
+ * The same crossing, searched another way. The search merges nearby states, so which marginal routes it
+ * finds depends on the order it explores in; asking again with a different order (flood instead of guided,
+ * another weight, a start one tile back) finds routes the first search lost. Used to tighten the envelopes.
+ */
+export function crossGateEx(spec: GateSpec, cls: PhysClass, mask: number, o: { guided: boolean; weight?: number; startX?: number; maxStates?: number }): SearchResult {
+  const st = buildStamp(spec);
+  const env = stampEnv(st, cls);
+  const e = stampEnds(st);
+  const p = playerWith(mask, o.startX ?? e.nearX, e.nearYpx);
+  p.face = 1;
+  for (let i = 0; i < 3; i++) stepPlayer(p, 0, env, null);
+  const starts = [p];
+  if (mask & (1 << AB.RAM)) {
+    const r = playerWith(mask, 8, e.nearYpx);
+    r.face = 1;
+    for (let i = 0; i < 3; i++) stepPlayer(r, 0, env, null);
+    r.ram = 1; r.vx = RAM_V; r.prev = slotBit(r, AB.RAM) | IN.R;
+    starts.push(r);
+  }
+  return search(env, starts, { goal: e.farRect, needGround: true, flyOk: true, guided: o.guided, weight: o.weight ?? 2, maxStates: o.maxStates ?? 12000000 });
+}
+
 export function maskOf(ids: number[]): number { let m = 0; for (const i of ids) m |= 1 << i; return m; }

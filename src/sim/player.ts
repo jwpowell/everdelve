@@ -481,7 +481,8 @@ export function stepPlayer(p: Player, inp: number, env: Env, ev: PEvent[] | null
   } else if (p.slideT > 0) {
     p.slideT--;
     p.vx = p.face * (CRAWL + ((SLIDE_V - CRAWL) * p.slideT) / SLIDE_T);
-    if (!p.ground) p.slideT = 0;
+    // a slide's speed stays on the ground: off an edge it is an ordinary run, so sliding adds nothing to how far a jump or glide carries
+    if (!p.ground) { p.slideT = 0; if (Math.abs(p.vx) > RUN) p.vx = p.face * RUN; }
   } else if (p.ram) {
     if (p.ground) p.vx = approach(p.vx, p.face * RAM_V, RAM_ACC);
   } else if (p.cling) {
@@ -516,6 +517,7 @@ export function stepPlayer(p: Player, inp: number, env: Env, ev: PEvent[] | null
         p.drop = 10; p.jbuf = 0; p.ground = 0; p.coy = 0;
       } else if (tryStand(p, env)) {
         p.vy = -(coiled ? COIL_V : JUMP_V) * jm * g; p.varj = 1; p.ground = 0; p.coy = 0; p.jbuf = 0; p.coil = 0;
+        if (p.slideT > 0 && Math.abs(p.vx) > RUN) p.vx = Math.sign(p.vx) * RUN; // (a jump out of a slide leaves at running speed)
         p.dashT = 0; p.slideT = 0; p.glideArm = 0;
         if (coiled) p.coilT = 18;
         if (ev) ev.push({ k: coiled ? 'coilJump' : 'jump', x: p.x, y: p.y });

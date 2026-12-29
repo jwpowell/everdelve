@@ -8,6 +8,7 @@ import { Grid, buildStamp, mirrorStamp, Stamp } from './gates';
 import { Nav } from './nav';
 import { GenFail, PRoom, PDoor } from './layout';
 import { SIDE } from './types';
+import { addFeatures } from './features';
 
 export interface Built {
   t: Uint8Array;
@@ -25,11 +26,11 @@ export interface Built {
 interface Level { row: number; side: number; /* 0 left half, 1 right half, 2 full */ solid: boolean; c0: number; c1: number; }
 interface Pin { a: number; b: number; row: number; }
 
-export interface Style { ceiling: string; rough: number; platforms: number; pits: number; }
+export interface Style { ceiling: string; rough: number; platforms: number; pits: number; sunk: number; /* rows kept under free ground (room to dig basins) */ }
 
 function maxDelta(gap: number): number { return 2 * Math.floor(gap / 3); }
 
-function heightfield(rng: RNG, x0: number, x1: number, pins: Pin[], gmin: number, gmax: number, rough: number): Int16Array | null {
+function heightfield(rng: RNG, x0: number, x1: number, pins: Pin[], gmin: number, gmax: number, rough: number, gfree = gmax): Int16Array | null {
   const G = new Int16Array(x1 + 1).fill(-1);
   pins = pins.slice().sort((p, q) => p.a - q.a);
   for (let i = 0; i + 1 < pins.length; i++) if (Math.abs(pins[i].row - pins[i + 1].row) > maxDelta(pins[i + 1].a - pins[i].b - 1)) return null;
@@ -60,6 +61,8 @@ function heightfield(rng: RNG, x0: number, x1: number, pins: Pin[], gmin: number
       if (Math.abs(v - cur) > 2) v = cur + Math.sign(v - cur) * 2;
     }
     v = Math.max(gmin, Math.min(gmax, v));
+    // free ground keeps off the room's bottom row where it can (that row is the shell: nothing can be dug or set into it)
+    if (v > gfree && Math.abs(gfree - cur) <= 2 && (!next || Math.abs(gfree - next.row) <= maxDelta(next.a - (x + len)))) v = gfree;
     if (Math.abs(v - cur) > 2 && x > x0) return null;
     for (let c = x; c < x + len; c++) G[c] = v;
     cur = v; x += len;
@@ -153,7 +156,7 @@ function buildPart(g: Grid, rng: RNG, x0: number, x1: number, ports: PortSpec[],
   const gmax = h - 2;
   let G: Int16Array | null = null;
   const pinsC = pins.map(p => ({ ...p, row: Math.min(p.row, h - 1) }));
-  for (let tries = 0; tries < 6 && !G; tries++) G = heightfield(rng, x0, x1, pinsC, 6, Math.max(gmax, ...pinsC.map(p => p.row)), simple ? 0 : style.rough);
+  for (let tries = 0; tries < 6 && !G; tries++) G = heightfield(rng, x0, x1, pinsC, 6, Math.max(gmax, ...pinsC.map(p => p.row)), simple ? 0 : style.rough, h - 2 - style.sunk);
   if (!G) throw new GenFail('heightfield');
 
   // tower bands
@@ -245,12 +248,12 @@ function decorate(g: Grid, rng: RNG, x0: number, x1: number, ground: Int16Array,
 
 export function styleFor(biome: number, role: string, rng: RNG): Style {
   const base: Style[] = [
-    { ceiling: 'mixed', rough: 0.75, platforms: 0.25, pits: 0.3 }, // moss
-    { ceiling: 'hall', rough: 0.6, platforms: 0.5, pits: 0.25 }, // sky
-    { ceiling: 'low', rough: 0.7, platforms: 0.1, pits: 0.35 }, // umbra
-    { ceiling: 'hall', rough: 0.45, platforms: 0.3, pits: 0.45 }, // gale
-    { ceiling: 'mixed', rough: 0.55, platforms: 0.2, pits: 0.15 }, // sunken
-    { ceiling: 'mixed', rough: 0.35, platforms: 0.3, pits: 0.3 }, // forge
+    { ceiling: 'mixed', rough: 0.75, platforms: 0.25, pits: 0.3, sunk: 0 }, // moss
+    { ceiling: 'hall', rough: 0.6, platforms: 0.5, pits: 0.25, sunk: 0 }, // sky
+    { ceiling: 'low', rough: 0.7, platforms: 0.1, pits: 0.35, sunk: 0 }, // umbra
+    { ceiling: 'hall', rough: 0.45, platforms: 0.3, pits: 0.45, sunk: 0 }, // gale
+    { ceiling: 'mixed', rough: 0.55, platforms: 0.2, pits: 0.15, sunk: 2 }, // sunken
+    { ceiling: 'mixed', rough: 0.35, platforms: 0.3, pits: 0.3, sunk: 0 }, // forge
   ];
   const s = { ...base[biome] };
   if (s.ceiling === 'mixed') s.ceiling = rng.chance(0.5) ? 'hall' : 'tunnel';
@@ -331,6 +334,26 @@ export function buildRoom(r: PRoom, rng0: RNG): Built {
       let v = validate(g, r, doorCells, nearCell, farCell, joints);
       if (!v && !simple) { g.t.set(snapshot); v = validate(g, r, doorCells, nearCell, farCell, joints); }
       if (!v) throw new GenFail(debugLast.why.replace(/\d+/g, 'N'));
+      // the biome's own feature goes in last; if it breaks a guarantee the room keeps its plain form
+      if (feature !== 'boss' && feature !== 'arena' && feature !== 'final') {
+        const snap = g.t.slice(), ground0 = ground.slice();
+        const doorL = r.doors.some(d => d.side === SIDE.L), doorR = r.doors.some(d => d.side === SIDE.R);
+        const keepF = (x: number) => {
+          if (x < (doorL ? 5 : 2) || x > w - (doorR ? 6 : 3) || !keepClear(x)) return false;
+          if (stamp && x >= ox - 9 && x <= ox + stamp.w + 8) return false;
+          for (const d of r.doors) if (d.side >= 2 && x >= d.pos - 2 && x <= d.pos + 5) return false;
+          return true;
+        };
+        const frng = rng.fork('feat');
+        let nf = 0;
+        if (stamp) nf = addFeatures(r.biome, { g, rng: frng.fork('l'), x0: 1, x1: ox - 1, ground, ceil, bands, keep: keepF }) + addFeatures(r.biome, { g, rng: frng.fork('r'), x0: ox + stamp.w, x1: w - 2, ground, ceil, bands, keep: keepF });
+        else nf = addFeatures(r.biome, { g, rng: frng, x0: 1, x1: w - 2, ground, ceil, bands, keep: keepF });
+        if (nf > 0) {
+          const v2 = validate(g, r, doorCells, nearCell, farCell, joints);
+          if (v2) v = v2; else { g.t.set(snap); ground.set(ground0); v = validate(g, r, doorCells, nearCell, farCell, joints)!; featFail.n++; const k = r.biome + ' ' + debugLast.why.replace(/\d+/g, 'N'); featFail.why[k] = (featFail.why[k] ?? 0) + 1; if (featFail.keep && featFail.shots.length < 40) featFail.shots.push({ biome: r.biome, why: debugLast.why, w, t: debugLast.t!.slice(), cells: debugLast.cells.slice() }); }
+          featFail.tried++;
+        }
+      }
       return { t: g.t, doorCells, stamp, ox, oy, nearCell, farCell, ground, ceil, bands, times: v.times, nav: v.nav, dists: v.dists, fromNear: v.fromNear, fromFar: v.fromFar };
     } catch (e) {
       if (!(e instanceof GenFail)) throw e;
@@ -363,6 +386,8 @@ function sealPockets(g: Grid, doorCells: number[]): void {
 }
 
 interface Valid { times: number[][]; nav: Nav; dists: Float32Array[]; fromNear: Float32Array | null; fromFar: Float32Array | null; }
+/** how often a room's biome feature had to be taken out again, and why (for the shake-out tools) */
+export const featFail: { tried: number; n: number; why: Record<string, number>; keep: boolean; shots: { biome: number; why: string; w: number; t: Uint8Array; cells: number[] }[] } = { tried: 0, n: 0, why: {}, keep: false, shots: [] };
 /** last failed validation, for the shake-out tool */
 export const debugLast: { t: Uint8Array | null; w: number; why: string; cells: number[] } = { t: null, w: 0, why: '', cells: [] };
 function fail(g: Grid, why: string, cells: number[]): null { debugLast.t = g.t.slice(); debugLast.w = g.w; debugLast.why = why; debugLast.cells = cells; return null; }
@@ -399,5 +424,7 @@ function validate(g: Grid, r: PRoom, doorCells: number[], nearCell: number, farC
   // (the far side of an obstacle is always free to leave: hatch or drop, proven by the gate audit)
   const out = nav.reachTo(r.gate ? [...doorCells, nearCell, farCell, ...joints] : doorCells);
   for (let i = 0; i < out.length; i++) if (nav.stand[i] && !(out[i] < Infinity)) return fail(g, 'trap', [i]);
+  // water: held in by walls and a floor, and with a bank to climb out at that leads to a door
+  for (const pool of nav.pools) if (!pool.ok || !pool.banks.some(b => out[b] < Infinity)) return fail(g, 'pool with no way out', [pool.cells[0]]);
   return { times, nav, dists, fromNear, fromFar };
 }

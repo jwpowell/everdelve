@@ -88,8 +88,9 @@ if (mode === 'world') {
   const cols = 5, cw = Math.max(...imgs.map(i => i.w)) + 8, ch = Math.max(...imgs.map(i => i.h)) + 8;
   const sheet = new Img(cols * cw, Math.ceil(n / cols) * ch, 0x202020);
   imgs.forEach((im, i) => sheet.blit(im, (i % cols) * cw + 4, Math.floor(i / cols) * ch + 4));
-  sheet.save('out/sheet.png');
-  console.log('out/sheet.png', sheet.w, sheet.h);
+  const outName = process.argv[5] ?? 'out/sheet.png';
+  sheet.save(outName);
+  console.log(outName, sheet.w, sheet.h);
 } else if (mode === 'room') {
   const w = generateWorld(process.argv[3] ?? 'EVERDELVE');
   for (const id of (process.argv[4] ?? '0').split(',').map(Number)) {

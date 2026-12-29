@@ -12,7 +12,7 @@ for (const r of w.rooms) { foes += r.spawns.length; if (r.arena || r.pickups.len
 console.log('rooms', w.rooms.length, 'foes placed', foes);
 if (process.argv[3]) {
   const r = w.rooms[+process.argv[3]];
-  const TCH: Record<number, string> = { 0: ' ', 1: '#', 2: '%', 3: '=', 4: '^', 5: 'b', 6: 'c', 7: 's', 8: 'G', 9: 'o', 12: 'X', 13: '~', 14: ':', 15: 'L', 16: 'm', 17: 'v' };
+  const TCH: Record<number, string> = { 0: ' ', 1: '#', 2: '%', 3: '=', 4: '^', 5: 'b', 6: 'c', 7: 's', 8: 'G', 9: 'o', 10: '<', 11: '>', 12: 'X', 13: '~', 14: ':', 15: 'L', 16: 'm', 17: 'v' };
   const g: string[][] = [];
   for (let y = 0; y < r.h; y++) { g.push([]); for (let x = 0; x < r.w; x++) g[y].push(TCH[r.t[y * r.w + x]] ?? '?'); }
   for (const s of r.spawns) g[Math.floor(s.y / 16)][Math.floor(s.x / 16)] = String(s.wave);

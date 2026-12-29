@@ -1,5 +1,5 @@
 import { generateWorld } from '../src/gen/worldgen';
-import { roomEnv, standIn, cellRect, mouthCells } from '../src/bot/roomcheck';
+import { roomEnv, standIn, cellRect, mouthCells, blocked } from '../src/bot/roomcheck';
 import { search } from '../src/bot/search';
 import { clonePlayer, stepPlayer } from '../src/sim/player';
 import { ABILITIES, IN } from '../src/core/consts';
@@ -15,7 +15,8 @@ const { near, far } = mouthCells(r, g);
 const st = g.stamp;
 const bounds = { x0: Math.max(-12, (g.ox - 8) * 16), x1: Math.min(r.w * 16 + 12, (g.ox + st.w + 8) * 16), y0: Math.max(-12, (g.oy - 2) * 16), y1: Math.min(r.h * 16 + 12, (g.oy + st.h + 2) * 16) };
 const start = standIn(r, env, near, mask);
-const res = search(env, [start], { goal: cellRect(r, far), needGround: true, flyOk: true, guided: false, bounds, maxStates: +(process.argv[5] ?? 4000000), wantPath: true });
+const res = blocked(r, env, g, near, far, mask, +(process.argv[5] ?? 20000000), true);
+void bounds; void search; void cellRect;
 console.log('in situ:', res.ok, res.states, res.capped, res.frames);
 const iso = crossGate(g.spec, CLASSES[g.cls], mask, 1, 4000000);
 console.log('isolated:', iso.ok, iso.states, iso.capped);
@@ -28,6 +29,7 @@ if (res.ok && res.path) {
   let n = 0, fi = 0;
   for (const inp of res.path) {
     stepPlayer(p, inp, env, null);
+    if (process.env.FR) { const [fa, fb] = process.env.FR.split('-').map(Number); if (fi >= fa && fi <= fb) console.log(`      #${fi} ${nm(inp).padEnd(4)} x=${p.x.toFixed(2)} y=${p.y.toFixed(2)} vx=${(p.vx * 60).toFixed(0)} vy=${(p.vy * 60).toFixed(0)} gr=${p.ground} coy=${p.coy} jbuf=${p.jbuf} glide=${p.glide} slideT=${p.slideT} crouch=${p.crouch} surgeOk=${p.surgeOk} surgeT=${p.surgeT} wall=${p.wall} cling=${p.cling} airj=${p.airj} tile=${Math.floor(p.x / 16)},${Math.floor(p.y / 16)}`); }
     trail.set(Math.floor(p.y / 16) * r.w + Math.floor(p.x / 16), p.grav < 0 ? 'i' : p.glide ? 'g' : p.dashT > 0 ? 'd' : '*');
     if (inp !== last) { line += ` ${nm(last)}x${n}`; last = inp; n = 0; console.log(`   f${fi} ${nm(inp).padEnd(4)} x=${p.x.toFixed(1)} y=${p.y.toFixed(1)} vx=${(p.vx*60).toFixed(0)} vy=${(p.vy*60).toFixed(0)} gr=${p.ground} blinkOk=${p.blinkOk} cd=${p.blinkCd} ram=${p.ram} slide=${p.slideT} crouch=${p.crouch}`); } n++; fi++;
   }

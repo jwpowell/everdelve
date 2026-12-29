@@ -8,13 +8,14 @@
 import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { T, AB, ABILITIES, N_AB } from '../src/core/consts';
 import { FAMILIES, GATE_OPTIONS, buildStamp, GateSpec } from '../src/gen/gates';
-import { crossGate, CLASSES, playerWith, PhysClass, WIND, LOWG } from '../src/gen/gatecheck';
+import { crossGate, crossGateEx, CLASSES, playerWith, PhysClass, WIND, LOWG } from '../src/gen/gatecheck';
 import { search } from '../src/bot/search';
 import { Env, stepPlayer, clonePlayer, HW, HH } from '../src/sim/player';
 import { runPool, serve, isMainThread } from './pool';
 
 type Task =
   | { kind: 'env'; cls: string; fam: string; nf: boolean; mask: number }
+  | { kind: 'tight'; cls: string; fam: string; mask: number; v: number }
   | { kind: 'atlas'; cls: string; dx: number; dy: number }
   | { kind: 'audit'; cls: string; name: string; spec: GateSpec; mask: number; dir: number; expect: boolean; edits?: boolean };
 
@@ -39,6 +40,40 @@ function maxPass(cls: PhysClass, fam: string, nf: boolean, mask: number): { val:
   }
   while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (passes(mid)) lo = mid; else hi = mid; }
   return { val: lo, capped };
+}
+
+/**
+ * Tighten one envelope from above. The envelope search is guided and merges states, so it can miss a
+ * marginal crossing one or two sizes up; an obstacle sized just past a missed crossing would not really be
+ * blocked. Here every size above the measured one is searched again in several different ways, and the
+ * value rises while any of them gets across (two sizes are looked at each time: the misses are not monotone).
+ */
+function tighten(cls: PhysClass, fam: string, mask: number, v: number): { val: number; capped: boolean; ms: number } {
+  const f = FAMILIES[fam];
+  const t0 = Date.now();
+  let capped = false;
+  const horiz = fam === 'PIT' || fam === 'LOWPIT' || fam === 'SPIKERUN';
+  const any = (p: number): boolean => {
+    const spec: GateSpec = { fam, p, variant: '', nf: false, hatch: false };
+    const tries: [number, { guided: boolean; weight?: number; startX?: number }][] = [
+      [mask, { guided: false }], [mask, { guided: false, startX: 8 }], [mask, { guided: true, weight: 1.3 }], [mask, { guided: true, weight: 3 }],
+    ];
+    // (Slide adds nothing to a jump since its speed stays on the ground; holding it is one more ordering to try)
+    if (horiz && !(mask & (1 << AB.SLIDE))) tries.push([mask | (1 << AB.SLIDE), { guided: false }]);
+    for (const [m, o] of tries) {
+      const r = crossGateEx(spec, cls, m, { ...o, maxStates: 12000000 });
+      if (r.ok) return true;
+      if (r.capped) { capped = true; return true; } // not searched to the end: cannot call it blocked
+    }
+    return false;
+  };
+  let cur = v;
+  while (cur < f.pmax) {
+    if (any(cur + 1)) { cur++; continue; }
+    if (cur + 2 <= f.pmax && any(cur + 2)) { cur += 2; continue; }
+    break;
+  }
+  return { val: cur, capped, ms: Date.now() - t0 };
 }
 
 // ---- atlas ----
@@ -116,6 +151,7 @@ function handle(task: Task): any {
     const r = maxPass(cls, task.fam, task.nf, task.mask);
     return { ...r, ms: Date.now() - t0 };
   }
+  if (task.kind === 'tight') return tighten(cls, task.fam, task.mask, task.v);
   if (task.kind === 'atlas') return atlasMove(cls, task.dx, task.dy);
   if (task.kind === 'audit') {
     let st = buildStamp(task.spec);
@@ -130,7 +166,7 @@ async function main() {
   const outPath = 'src/gen/calib.json';
   const prev = existsSync(outPath) ? JSON.parse(readFileSync(outPath, 'utf8')) : { env: {}, atlas: {} };
   const famFilter = process.argv[3] ? process.argv[3].split(',') : null; // e.g. `env LOWPIT,PIT` re-measures only those families
-  const result: any = { env: (only === 'all' || only === 'env') && !famFilter ? {} : prev.env, atlas: only === 'all' || only === 'atlas' ? {} : prev.atlas };
+  const result: any = { env: (only === 'all' || only === 'env') && !famFilter ? {} : prev.env, blk: prev.blk ?? {}, atlas: only === 'all' || only === 'atlas' ? {} : prev.atlas };
   const t0 = Date.now();
 
   if (only === 'all' || only === 'env') {
@@ -164,6 +200,27 @@ async function main() {
       ((result.env[t.cls] ??= {})[k] ??= {})[t.mask] = res[i].val;
     });
     console.log(`envelopes done in ${((Date.now() - t0) / 1000).toFixed(0)}s, capped=${cappedN}, slow=${slow}`);
+  }
+
+  if (only === 'all' || only === 'env' || only === 'tight') {
+    // the blocking table: every envelope looked at again from above (see `tighten`)
+    const t1 = Date.now();
+    const tasks: Task[] = [];
+    for (const cls of Object.keys(result.env)) for (const fam of Object.keys(result.env[cls])) {
+      if (!FAMILIES[fam] || (famFilter && !famFilter.includes(fam))) continue; // (old tables for dropped variants may linger in the file)
+      for (const k of Object.keys(result.env[cls][fam])) tasks.push({ kind: 'tight', cls, fam, mask: +k, v: result.env[cls][fam][k] });
+    }
+    tasks.sort((a: any, b: any) => popcount(b.mask) - popcount(a.mask));
+    console.log(`tighten: ${tasks.length} envelopes`);
+    let done2 = 0, cappedN = 0;
+    const res = await runPool<Task, { val: number; capped: boolean; ms: number }>(tasks, { mb: 600, onResult: (_i, r) => { if (r.capped) cappedN++; if (++done2 % 100 === 0) console.log(`  ${done2}/${tasks.length} (${((Date.now() - t1) / 1000).toFixed(0)}s)`); } });
+    const hist = new Map<number, number>();
+    tasks.forEach((t: any, i) => {
+      ((result.blk[t.cls] ??= {})[t.fam] ??= {})[t.mask] = res[i].val;
+      const d = res[i].val - t.v; hist.set(d, (hist.get(d) ?? 0) + 1);
+      if (d >= 2 || res[i].capped) console.log(`  [${t.cls}] ${t.fam} ${ABILITIES.filter(a => t.mask & (1 << a.id)).map(a => a.key).join('+') || 'none'}: ${t.v} -> ${res[i].val}${res[i].capped ? ' (a search ran out: taken as crossable)' : ''} ${(res[i].ms / 1000).toFixed(0)}s`);
+    });
+    console.log(`tighten done in ${((Date.now() - t1) / 1000).toFixed(0)}s; raised by: ${[...hist].sort((a, b) => a[0] - b[0]).map(([d, n]) => `+${d}: ${n}`).join(', ')}; ran out: ${cappedN}`);
   }
 
   if (only === 'all' || only === 'atlas') {
