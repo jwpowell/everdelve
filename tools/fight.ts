@@ -1,25 +1,15 @@
 // The bot fights every arena and boss of each seed, arriving with what a player would hold there.
 //   node run.mjs tools/fight.ts N [prefix] [--mods=a,b] [--weapon=k] [--trace=SEED:ROOM]
 import { generateWorld } from '../src/gen/worldgen';
-import { newRun, enterRoom, setLoadout, stepRun, Run } from '../src/sim/run';
-import { grantAbility, HH } from '../src/sim/player';
+import { newRun, setLoadout, stepRun } from '../src/sim/run';
+import { arriveAt } from '../src/bot/arrive';
 import { ABILITIES } from '../src/core/consts';
 import { fightInput, newFightBot } from '../src/bot/fighter';
 import { CHASSIS_NAME, SWEEP } from '../src/sim/foes';
 import { WEAPONS, MODS } from '../src/sim/arms';
 import { runPool, serve, isMainThread } from './pool';
 
-export function arriveAt(run: Run, roomId: number): void {
-  const w = run.world, r = w.rooms[roomId];
-  for (const a of w.abilities) if (r.held & (1 << a)) grantAbility(run.player, a, ABILITIES[a].active);
-  enterRoom(run, roomId);
-  const c = r.doorCells[0];
-  const d = r.doors[0];
-  run.player.x = d.side === 0 ? 40 : d.side === 1 ? r.w * 16 - 40 : (c % r.w) * 16 + 8; run.player.y = (Math.floor(c / r.w) + 1) * 16 - HH;
-  run.player.safeX = run.player.x; run.player.safeY = run.player.y;
-  if (r.feature === 'final') run.cores = w.coresNeeded;
-}
-
+export { arriveAt };
 interface Job { seed: string; weapon: number; mods: number[]; trace: number; }
 interface Res { seed: string; room: number; kind: string; tag: string; win: boolean; dead: boolean; frames: number; hurt: number; hp: number; ms: number; left: string[]; }
 const SWN = ['over', 'through', 'under', 'above', 'floor'];

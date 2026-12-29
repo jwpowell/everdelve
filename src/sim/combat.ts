@@ -451,7 +451,7 @@ function eshot(run: Run, x: number, y: number, vx: number, vy: number, kind: num
 }
 
 // ---- attacks (shared by enemies and boss mounts) ----
-const WIND = [0, 40, 44, 40, 54, 48, 32, 22], RECO = [0, 60, 80, 90, 90, 100, 56, 64];
+export const WIND = [0, 40, 44, 40, 54, 48, 32, 22], RECO = [0, 60, 80, 90, 90, 100, 56, 64];
 export const BEAM_LIVE = 36, LUNGE_T = 24;
 export const RAIL_H = 100; // height of a hanging boss's rail above the arena floor (px, to the boss's centre)
 

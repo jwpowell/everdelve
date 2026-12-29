@@ -13,7 +13,7 @@ mkdirSync('.cache/tools', { recursive: true });
 const out = path.join('.cache/tools', path.basename(entry).replace(/\.ts$/, '.mjs'));
 await build({
   entryPoints: [entry], outfile: out, bundle: true, platform: 'node', format: 'esm',
-  target: 'node22', sourcemap: 'inline', logLevel: 'warning', external: ['puppeteer-core'],
+  target: 'node22', sourcemap: 'inline', logLevel: 'warning', external: ['puppeteer-core', 'esbuild'],
   loader: { '.json': 'json' },
 });
 const mem = process.env.EVERDELVE_MEM ?? '24G';
