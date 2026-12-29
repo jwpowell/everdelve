@@ -11,7 +11,10 @@ function layer(skin: Skin, far: boolean, scale: number, seed: number): HTMLCanva
   // the far layer carries the sky too and is opaque: one plain copy fills the screen
   const g = c.getContext('2d', { alpha: !far })!;
   g.scale(c.width / BACK_W, c.height / BACK_H);
-  if (far) { const gr = g.createLinearGradient(0, 0, 0, BACK_H); gr.addColorStop(0, skin.sky0); gr.addColorStop(0.75, skin.sky1); gr.addColorStop(1, skin.sky1); g.fillStyle = gr; g.fillRect(0, 0, BACK_W, BACK_H); }
+  if (far) {
+    const gr = g.createLinearGradient(0, 0, 0, BACK_H); gr.addColorStop(0, skin.sky0); gr.addColorStop(0.75, skin.sky1); gr.addColorStop(1, skin.sky1); g.fillStyle = gr; g.fillRect(0, 0, BACK_W, BACK_H);
+    if (skin.key === 'forge') { const em = g.createLinearGradient(0, BACK_H * 0.45, 0, BACK_H); em.addColorStop(0, rgba(skin.glow, 0)); em.addColorStop(1, rgba(skin.glow, 0.22)); g.fillStyle = em; g.fillRect(0, 0, BACK_W, BACK_H); } // the glow of the fires below
+  }
   const col = far ? skin.far : skin.mid;
   g.fillStyle = col; g.strokeStyle = col;
   const R = (i: number, s = 0) => h2(i, far ? 1 : 2, seed + s);
@@ -93,7 +96,15 @@ function layer(skin: Skin, far: boolean, scale: number, seed: number): HTMLCanva
           for (let k = 0; k < 4; k++) g.fillRect(ox + x - w * 0.8, 40 + k * 90 + R(i, 2) * 30, w * 1.6, 7);
           const y = 60 + R(i, 3) * (BACK_H - 140);
           g.fillRect(ox + x, y, BACK_W / n * 0.8, w * 0.7);
-          if (R(i, 4) > 0.35) { const gx = ox + x + 50 + R(i, 5) * 40, gy = 90 + R(i, 6) * 180, gr = (far ? 20 : 34) + R(i, 7) * 14; g.beginPath(); for (let t = 0; t < 12; t++) { const a = (t / 12) * 6.283, rr = t % 2 ? gr : gr * 0.82; g.lineTo(gx + Math.cos(a) * rr, gy + Math.sin(a) * rr); } g.closePath(); g.fill(); }
+          if (R(i, 4) > 0.35) { // a toothed wheel with an open hub
+            const gx = ox + x + 50 + R(i, 5) * 40, gy = 90 + R(i, 6) * 180, gr = (far ? 20 : 34) + R(i, 7) * 14, teeth = far ? 9 : 11, a0 = R(i, 8);
+            g.beginPath();
+            for (let t = 0; t < teeth * 4; t++) { const a = a0 + (t / (teeth * 4)) * 6.283, rr = (t & 3) < 2 ? gr : gr * 0.8; g.lineTo(gx + Math.cos(a) * rr, gy + Math.sin(a) * rr); }
+            g.closePath();
+            g.moveTo(gx + gr * 0.34, gy); g.arc(gx, gy, gr * 0.34, 0, 6.283, true);
+            for (let k = 0; k < 5; k++) { const a = a0 + (k / 5) * 6.283, hx = gx + Math.cos(a) * gr * 0.58, hy = gy + Math.sin(a) * gr * 0.58; g.moveTo(hx + gr * 0.1, hy); g.arc(hx, hy, gr * 0.1, 0, 6.283, true); }
+            g.fill('evenodd');
+          }
         });
       }
       if (!far) { for (let i = 0; i < 4; i++) twice(ox => { const x = ox + R(i, 9) * BACK_W, y = 70 + R(i, 10) * 200; g.fillStyle = rgba(skin.glow, 0.2); g.fillRect(x, y, 14, 9); g.fillStyle = rgba(skin.glow, 0.1); g.fillRect(x - 3, y - 3, 20, 15); }); }

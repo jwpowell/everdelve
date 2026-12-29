@@ -22,6 +22,11 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
     sheets: `sheet=foes | bosses | tiles | player | pickups`. Also reports the draw cost per frame.
   - `stress.ts [--quick]` — every weapon with every modifier set (1–3): crashes, time against a plain Needle, lost fights,
     sim cost with the trigger held. Writes `out/stress.json`.
+  - `fullrun.ts SEED...` — the bot plays the seed in Node, its inputs are replayed in the built page (`Everdelve.html`,
+    headless Chrome) through the page's own step function; passes only if the page ends frame-for-frame where the bot did
+    and shows the victory screen. Screenshots along the way in `out/run-SEED-NN.png`. (Run `node build.mjs` first.)
+  - `uicheck.ts`, `uishots.ts` — the interface check (real key presses against the built page) and its screenshots.
+  - `preview.ts f:"seed=F0&fps=900" [--gpu] [--size=WxH]` — frame pacing of the renderer on real animation frames.
 - **Memory**: `run.mjs` runs every tool in its own systemd scope with a memory cap (`EVERDELVE_MEM`, default 24G, 0 = off) and
   `tools/pool.ts` sizes the worker pool by memory (`mb` per worker; `EVERDELVE_THREADS`, `EVERDELVE_BUDGET_MB`). A runaway job
   once took the whole terminal session down (56 GB); never launch a wide job without the cap, and measure one instance first.
@@ -72,7 +77,15 @@ Spec: `everdelve.md` (do not lose). Player-facing build: `Everdelve.html` (singl
   calibration table serves both cases.
 - Blink clears ground and coyote time (a late jump could be carried into an obstacle).
 - `cloneRun` copies are "ghosts": they never edit shared tiles/sets. Anything in `stepRun` that loops until a tile changes
-  must skip ghosts (the cracked-wall flood fill did not, and ate 56 GB).
+  must skip ghosts (the cracked-wall flood fill did not, and ate 56 GB). Every write to something a ghost shares with the
+  real run (`killed`, `cleared`, `taken`, `visited`, `gateSeen`, `gatePassed`, hatches, shutters) is guarded by `!run.ghost`:
+  a ghost once marked an arena cleared and the bot took its reward mid-fight. `fullrun.ts` (and any replay of recorded
+  inputs) catches this class of bug: the replay must match the bot's run exactly.
+- Floor shocks (boss attack keyed to Drift, Wallkick, Claws, Tether, Burrow): hurt anyone standing on anything, so the
+  renderer marks every surface; the warning lasts at least as long as the walk to the nearest wall/ring/soil bed; the live
+  window (46 frames, 66 in low gravity) is just longer than a plain jump; bosses with a floor shock hover or hang.
+- Modifiers must never make a weapon much worse: bursting shots that also pierce burst at each hit and carry on; ghost
+  charges (nothing to land on) go off near a target. `stress.ts` lists the slowest loadouts; nothing should be over ~x1.5.
 - Bosses: every third action is a sweep keyed to the lobe's ability (over/through/under/above/floor) or armour that only
   that ability breaks; the final boss is sealed until 5 sigils (one per lobe boss or arena).
 - Surge extends low-corridor jumps → it is in LOWPIT's relevant list.
